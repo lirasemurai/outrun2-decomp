@@ -1,0 +1,56 @@
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply the iOS patch
+        run: git apply --ignore-whitespace ios.patch
+
+      - name: Tools
+        run: command -v pkg-config || brew install pkgconf
+
+      - name: Build libraries
+        run: |
+          set -o pipefail
+          sh ios/build-deps.sh 2>&1 | tee deps.log
+
+      - name: Build app
+        env:
+          PKG_CONFIG_LIBDIR: ${{ github.workspace }}/work/ios-deps/lib/pkgconfig
+        run: |
+          set -o pipefail
+          cmake -S . -B build-ios \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_BUILD_TYPE=Release -DCMAKE_MACOSX_BUNDLE=OFF \
+            -DCMAKE_PREFIX_PATH="$PWD/work/ios-deps" -DCMAKE_FIND_ROOT_PATH="$PWD/work/ios-deps" \
+            -DSDL2_DIR="$PWD/work/ios-deps/lib/cmake/SDL2" \
+            -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=ON 2>&1 | tee configure.log
+          cmake --build build-ios --target OutRunIOS --parallel 3 -- -k 2>&1 | tee build.log
+
+      - name: Package IPA
+        run: |
+          app=$(find build-ios -name OutRunIOS.app -type d | head -1)
+          test -n "$app"
+          mkdir Payload
+          cp -R "$app" Payload/
+          sips -z 120 120 icon.png --out Payload/OutRunIOS.app/AppIcon60x60@2x.png
+          zip -qry OutRun-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OutRun-unsigned-ipa
+          path: OutRun-unsigned.ipa
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          path: "*.log"
