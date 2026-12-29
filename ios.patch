@@ -1,9 +1,9 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..4fcae2c
+index 0000000..6041d0b
 --- /dev/null
 +++ b/ios/Info.plist.in
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 +<plist version="1.0"><dict>
@@ -12,8 +12,9 @@ index 0000000..4fcae2c
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.2</string>
-+<key>CFBundleVersion</key><string>3</string>
++<key>CFBundleShortVersionString</key><string>0.3</string>
++<key>CFBundleVersion</key><string>4</string>
++<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
 +<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -108,10 +109,10 @@ index 0000000..1c3b9bb
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..de5f696
+index 0000000..a98905e
 --- /dev/null
 +++ b/ios/paths.mm
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,74 @@
 +// iOS version of mac/source/mac_paths.mm and display_rate.mm. The game folder
 +// lives in the app's Documents folder, which the Files app can see.
 +#include "mac_paths.hpp"
@@ -133,6 +134,7 @@ index 0000000..de5f696
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
++            setenv("OR2_HOST_ASYNC_MUSIC","1",1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
 +        }
@@ -158,7 +160,9 @@ index 0000000..de5f696
 +        if(support){
 +            support=[support URLByAppendingPathComponent:@"OutRun/Saves" isDirectory:YES];
 +            if([manager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&e]){
-+                paths.saves=support.path.fileSystemRepresentation;return true;
++                paths.saves=support.path.fileSystemRepresentation;
++                std::fprintf(stderr,"[ios] documents=%s saves=%s\n",documents().c_str(),paths.saves.c_str());
++                return true;
 +            }
 +        }
 +        error=e.localizedDescription.UTF8String;return false;
@@ -168,6 +172,19 @@ index 0000000..de5f696
 +namespace outrun::mac_runtime {
 +unsigned screen_max_frames_per_second(){
 +    @autoreleasepool { return unsigned(UIScreen.mainScreen.maximumFramesPerSecond); }
++}
++}
++
++// Cache panel dimensions before any render worker starts.
++namespace outrun::enhancements {
++unsigned panel_width=2532,panel_height=1170;
++void detect_panel(){
++    const CGSize size=UIScreen.mainScreen.nativeBounds.size;
++    if(size.width>0 && size.height>0){
++        panel_width=unsigned(MAX(size.width,size.height));
++        panel_height=unsigned(MIN(size.width,size.height));
++    }
++    std::fprintf(stderr,"[ios] landscape panel %ux%u\n",panel_width,panel_height);
 +}
 +}
 diff --git a/mac/CMakeLists.txt b/mac/CMakeLists.txt
@@ -185,6 +202,60 @@ index f833e37..cf2d194 100644
  # The shared pad / lifecycle adapters (DualSense layout, runtime platform),
  # also used by the PS5 port.
  if(NOT TARGET outrun_ps5_platform)
+diff --git a/mac/source/main.cpp b/mac/source/main.cpp
+index 9c15595..cce50f6 100644
+--- a/mac/source/main.cpp
++++ b/mac/source/main.cpp
+@@ -117,6 +117,7 @@ const char* const OptionsDefault=
+     "# OutRun 2006 macOS options (edit and restart)\n"
+     "reflections=1\nwidescreen=1\nresolution=1920x1080\nantialiasing=msaa4\n";
+ void load_options(){
++    outrun::enhancements::detect_panel();
+ #if !OR2_ENHANCEMENTS
+     // The original game (OR2_ENHANCEMENTS=OFF): no options.ini; the launcher's display (outrun2006.ini).
+     g_options.video=outrun::enhancements::launcher_display(application_retail_root()).video;g_options.resolution_set=true;
+@@ -125,7 +126,12 @@ void load_options(){
+ #endif
+     const std::string path=rt::home()+"/options.ini";
+     std::FILE* f=std::fopen(path.c_str(),"rb");
+-    if(!f){if(std::FILE* w=std::fopen(path.c_str(),"wb")){std::fputs(OptionsDefault,w);std::fclose(w);}return;}
++    if(!f){
++        g_options.video.aspect_screen=true;
++        g_options.video.wide=outrun::enhancements::WideAspect::Native;
++        g_options.video.resolution=outrun::enhancements::balanced_panel();
++        g_options.resolution_set=true;
++        if(std::FILE* w=std::fopen(path.c_str(),"wb")){std::fprintf(w,"reflections=1\naspect=screen\nresolution=%s\nantialiasing=msaa4\n",outrun::enhancements::resolution_key(outrun::enhancements::balanced_panel()).c_str());std::fclose(w);}return;}
+     char line[256];
+     while(std::fgets(line,sizeof line,f)){
+         std::string l(line);while(!l.empty()&&(l.back()==10||l.back()==13||l.back()==32))l.pop_back();
+@@ -396,20 +402,24 @@ int main(int argc,char** argv){
+     // OR2_MAC_RENDER_SCALE environment variable, when set, still chooses the
+     // starting resolution) and the frame rate, chosen before the window opens.
+     auto start_video=g_options.video;
++    auto defaults=decltype(g_options){}.video;
++    defaults.aspect_screen=true;
++    defaults.wide=outrun::enhancements::WideAspect::Native;
++    defaults.resolution=outrun::enhancements::balanced_panel();
+     if(const char* scale=std::getenv("OR2_MAC_RENDER_SCALE");scale&&!g_options.resolution_set){
+         const unsigned n=std::clamp(unsigned(std::strtoul(scale,nullptr,10)),1u,4u);start_video.resolution=outrun::enhancements::resolution_at(480u*n,start_video);}
+     outrun::enhancements::GpuVideoBackend video(rt::home()+"/options.ini",start_video);
+-    video.set_default_settings(decltype(g_options){}.video);   // SETTINGS > RESET: the port's own defaults (16:9 1920x1080), before options.ini
++    video.set_default_settings(defaults);   // SETTINGS > RESET: the port's own defaults (16:9 1920x1080), before options.ini
+ 
+     // FRAME RATE (60 by default): 120 selectable on ProMotion and high-refresh
+     // screens, switched live. The SDL Metal renderer presents with vsync; at 60
+     // on a faster screen it spaces presents 1/60 s apart (renderer_present.inc).
+     const unsigned screen_hz=outrun::mac_runtime::screen_max_frames_per_second();
+     // Up to the screen's maximum (ProMotion: 120) and SCREEN (enhancements frame_rates_for_refresh).
+-    video.set_frame_rates_for_screen([screen_hz,host_frame_hz]{return host_frame_hz?std::max(120.0,std::strtod(host_frame_hz,nullptr)):double(screen_hz);},[](std::uint32_t fps){std::fprintf(stderr,"[frame-rate] presenting at %u fps\n",unsigned(fps));});
++    video.set_frame_rates_for_screen([screen_hz,host_frame_hz]{return host_frame_hz?std::max(120.0,std::strtod(host_frame_hz,nullptr)):double(screen_hz);},[](std::uint32_t fps){outrun::enhancements::half_present.store(fps==30);std::fprintf(stderr,"[frame-rate] presenting at %u fps\n",unsigned(fps));});
+     const bool renderer_ready=outrun::mac_runtime::mac_renderer_initialize(renderer,nullptr,error,&data.start_loading,nullptr,nullptr,nullptr);
+     // 21:9 / 32:9 at their own width on an ultrawide screen, letterboxed on a narrower one (SDL is up now).
+-    if(renderer_ready)video.set_output_aspect(outrun::mac_runtime::desktop_aspect());
++    if(renderer_ready)video.set_output_aspect(outrun::enhancements::panel_ratio());
+     if(!renderer_ready){
+         consoleInit(nullptr);console_live=true;std::printf("OutRunMac r001 renderer initialization failed.\n\n%s\n\nPress Options to exit.\n",error.c_str());write_failure_log(5u,"renderer",error.c_str());consoleUpdate(nullptr);
+         if(!report_device_failure(error))wait_for_plus(pad);
 diff --git a/mac/source/metal_d3d9.mm b/mac/source/metal_d3d9.mm
 index cd1d948..613d2d3 100644
 --- a/mac/source/metal_d3d9.mm
@@ -365,8 +436,45 @@ index 5df9e6a..d32d281 100644
  bool padIsConnected(const PadState* p){return p->sample.connected;}
  u64 padGetButtons(const PadState* p){return p->sample.buttons;}u64 padGetButtonsDown(const PadState* p){return p->down;}u64 padGetButtonsUp(const PadState* p){return p->up;}
  HidAnalogStickState padGetStickPos(const PadState* p,unsigned stick){const int x=stick?p->sample.right_x:p->sample.left_x,y=stick?p->sample.right_y:p->sample.left_y;return {(x-128)*256,-(y-128)*256};}
+diff --git a/mac/source/renderer_present.inc b/mac/source/renderer_present.inc
+index db2cf85..95657ef 100644
+--- a/mac/source/renderer_present.inc
++++ b/mac/source/renderer_present.inc
+@@ -12,7 +12,8 @@ enhancements::FrameLayout frame_shape(RendererImpl& r){
+ bool present_frame(RendererImpl& r){
+     try{
+         const auto begin=std::chrono::steady_clock::now();
+-        bool rasterize=true;
++        const bool half=enhancements::half_present.load();
++        bool rasterize=!half||(r.stats.frames%2u!=0u);
+ #ifdef OR2_MAC_HOST
+         if(const char* n=std::getenv("OR2_MAC_RENDER_EVERY")){
+             const auto every=std::max(1ul,std::strtoul(n,nullptr,10));rasterize=r.stats.frames%every==0u;
+@@ -46,7 +47,10 @@ bool present_frame(RendererImpl& r){
+         if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
+         if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
+         r.device->count_only=false;
+-        if(!rasterize)return true;
++        if(!rasterize){
++            if(half)std::this_thread::sleep_until(r.last_present+std::chrono::microseconds(16667));
++            return true;
++        }
+         auto& display=*r.display;display.clear();
+         if(r.start_loading_visible){
+             const auto index=r.loading_scene_index+r.loading_scene_offset;
+@@ -86,8 +90,8 @@ bool present_frame(RendererImpl& r){
+         }
+         if(!display.present(r.last_error))return false;
+         if(r.screen_hz_age++%120u==0u)r.screen_hz=screen_max_frames_per_second();   // the window may move to another screen
+-        if(enhancements::display_rate()<=60u&&r.screen_hz>=100u){
+-            const auto due=r.last_present+std::chrono::microseconds(16667);
++        if(half||(enhancements::display_rate()<=60u&&r.screen_hz>=100u)){
++            const auto due=r.last_present+std::chrono::microseconds(half?33333:16667);
+             if(std::chrono::steady_clock::now()<due)std::this_thread::sleep_until(due);
+         }
+         r.last_present=std::chrono::steady_clock::now();
 diff --git a/mac/source/sdl_backend.cpp b/mac/source/sdl_backend.cpp
-index a22670b..417443a 100644
+index a22670b..dfbb217 100644
 --- a/mac/source/sdl_backend.cpp
 +++ b/mac/source/sdl_backend.cpp
 @@ -9,6 +9,7 @@
@@ -382,18 +490,27 @@ index a22670b..417443a 100644
      const int window_width=int(w),window_height=int(h);
  #endif
 -    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,(hidden_window()?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN)|SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
-+    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,(hidden_window()?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN)|SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI
++    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,(hidden_window()?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN)|SDL_WINDOW_ALLOW_HIGHDPI
 +#if TARGET_OS_IOS
-+        |SDL_WINDOW_FULLSCREEN|SDL_WINDOW_BORDERLESS
++        |SDL_WINDOW_BORDERLESS
 +#endif
 +        );
      if(!window_){error=SDL_GetError();return false;}
      SDL_SetHint(SDL_HINT_RENDER_DRIVER,"metal");
      renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
 diff --git a/mac/source/setup_display.cpp b/mac/source/setup_display.cpp
-index c4f4910..9c73f66 100644
+index c4f4910..a69fc4c 100644
 --- a/mac/source/setup_display.cpp
 +++ b/mac/source/setup_display.cpp
+@@ -4,7 +4,7 @@ namespace outrun::mac_runtime {
+ void SetupDisplay::show(const platform::SetupScreen& screen){
+     if(!window_){
+         window_=SDL_CreateWindow("OutRun 2006: Coast 2 Coast",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
+-                                 screen.width(),screen.height(),SDL_WINDOW_ALLOW_HIGHDPI);
++                                 screen.width(),screen.height(),SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_BORDERLESS);
+         if(!window_)return;
+         renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
+         if(!renderer_)renderer_=SDL_CreateRenderer(window_,-1,0);
 @@ -29,7 +29,7 @@ void SetupDisplay::wait_for_close(){
          SDL_Event e;
          if(!SDL_WaitEventTimeout(&e,100))continue;
@@ -403,3 +520,147 @@ index c4f4910..9c73f66 100644
      }
  }
  void SetupDisplay::close(){
+diff --git a/src/enhancements/gpu_backend.cpp b/src/enhancements/gpu_backend.cpp
+index 1d44ea5..6392027 100644
+--- a/src/enhancements/gpu_backend.cpp
++++ b/src/enhancements/gpu_backend.cpp
+@@ -24,6 +24,7 @@ std::uint32_t GpuVideoBackend::effective_rate(const VideoSettings& s)const{
+ void GpuVideoBackend::set_frame_rates_for_screen(RefreshQuery refresh,RatePush pace,bool unlimited){
+     screen_=std::move(refresh);
+     auto rates=frame_rates_for_refresh(screen_?screen_():0.0);
++    rates.insert(rates.begin(),30u);
+     if(screen_&&screen_()>=1.0)rates.push_back(FrameRateScreen);   // SCREEN, then UNLIMITED: last
+     if(unlimited)rates.push_back(FrameRateUnlimited);
+     set_frame_rates(std::move(rates),std::move(pace));
+@@ -185,7 +186,7 @@ bool GpuVideoBackend::parse_option(const std::string& key,const std::string& val
+     if(key=="framerate"){
+         if(value.rfind("screen",0)==0){s.frame_rate=FrameRateScreen;return true;}
+         if(value.rfind("unlimited",0)==0){s.frame_rate=FrameRateUnlimited;return true;}
+-        const auto r=std::strtoul(value.c_str(),nullptr,10);if(r<60||r>2000)return false;s.frame_rate=std::uint32_t(r);return true;}
++        const auto r=std::strtoul(value.c_str(),nullptr,10);if((r<60&&r!=30)||r>2000)return false;s.frame_rate=std::uint32_t(r);return true;}
+     return false;
+ }
+ }
+diff --git a/src/enhancements/gpu_backend.hpp b/src/enhancements/gpu_backend.hpp
+index 1e4b675..9eda63b 100644
+--- a/src/enhancements/gpu_backend.hpp
++++ b/src/enhancements/gpu_backend.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <algorithm>
+ // The VideoBackend of the GPU renderers that draw the PC scene into a back
+ // buffer of any size (macOS Metal, PS5 OpenGL, Xbox Direct3D 11): 16:9,
+ // resolutions by height (480 .. 2160, the width follows the aspect), FXAA and
+@@ -78,7 +79,10 @@ public:
+     float output_aspect()const override{return output_aspect_;}
+     // ASPECT RATIO Screen: the screen's own shape (set_output_aspect's value, 16:10 kept).
+     float screen_aspect()const override{return screen_aspect_;}
+-    std::vector<std::uint32_t> heights()const override{return {480,720,900,1080,1440,1800,2160};}
++    std::vector<std::uint32_t> heights()const override{std::vector<std::uint32_t> list{480,720,900,1080,1440,1800,2160,panel_height,(panel_height*5+3)/6,balanced_panel().height,(panel_height+1)/2};
++        std::sort(list.begin(),list.end());
++        list.erase(std::unique(list.begin(),list.end()),list.end());
++        return list;}
+     std::vector<Antialiasing> antialiasing_modes()const override;
+     std::vector<FsrVersion> fsr_versions()const override{return fsr_versions_;}
+     std::vector<std::uint32_t> frame_rates()const override{return rates_;}
+@@ -95,7 +99,7 @@ private:
+     std::optional<VideoSettings> defaults_;
+     std::vector<std::uint32_t> rates_{60};
+     RefreshQuery screen_;
+-    std::vector<WideAspect> wide_aspects_{WideAspect::R16x9,WideAspect::R21x9,WideAspect::R32x9};
++    std::vector<WideAspect> wide_aspects_{WideAspect::R16x9,WideAspect::Native,WideAspect::Phone,WideAspect::R21x9,WideAspect::R32x9};
+     float output_aspect_{16.f/9.f},screen_aspect_{};
+     std::uint32_t start_rate_{60},saved_rate_{60};   // the rate of this launch; the one loaded from options.ini
+     Push push_;
+diff --git a/src/enhancements/hud_widescreen.cpp b/src/enhancements/hud_widescreen.cpp
+index 741b08d..34aeef2 100644
+--- a/src/enhancements/hud_widescreen.cpp
++++ b/src/enhancements/hud_widescreen.cpp
+@@ -46,7 +46,7 @@ HudSides hud_group(float x){
+     return x<LeftThird?HudSides::Left:x>=RightThird?HudSides::Right:HudSides::Off;
+ }
+ float hud_shift(HudSides mode,float x){
+-    const float side=hud_side();
++    const float side=std::fmin(hud_side(),480.f*8.f/9.f-320.f); // Keep edge HUD within centered 16:9.
+     if(side==0.0f||mode==HudSides::Off)return 0.0f;
+     if(mode==HudSides::Left||(mode==HudSides::Edges&&x<LeftThird))return -side;
+     if(mode==HudSides::Right||(mode==HudSides::Edges&&x>=RightThird))return side;
+diff --git a/src/enhancements/video.cpp b/src/enhancements/video.cpp
+index d2d062b..7f5e265 100644
+--- a/src/enhancements/video.cpp
++++ b/src/enhancements/video.cpp
+@@ -31,11 +31,16 @@ Resolution resolution_at(std::uint32_t height,bool widescreen){
+     return {(width+1u)&~1u,height};
+ }
+ float wide_ratio(WideAspect a){
++    if(a==WideAspect::Native)return panel_ratio();
++    if(a==WideAspect::Phone)return 19.5f/9.f;
+     return a==WideAspect::R32x9?32.f/9.f:a==WideAspect::R21x9?64.f/27.f:a==WideAspect::R16x10?16.f/10.f:16.f/9.f;
+ }
+ void screen_shape(VideoSettings& s,float screen_aspect,const std::vector<WideAspect>& wide){
+     s.aspect_screen=true;
+     if(!(screen_aspect>0.f))return;
++    if(std::find(wide.begin(),wide.end(),WideAspect::Native)!=wide.end()){
++        s.widescreen=true;s.wide=WideAspect::Native;return;
++    }
+     if(screen_aspect<1.45f||wide.empty()){s.widescreen=false;return;}
+     // The widest listed shape that fits the screen (within 1 %), else the narrowest listed.
+     WideAspect best=wide.front();bool fits=false;
+@@ -51,6 +56,7 @@ constexpr float WideTolerance=1.01f;   // 16:9 back buffers are 854x480 (1.779)
+ }
+ Resolution resolution_at(std::uint32_t height,const VideoSettings& s,float output_aspect){
+     if(!s.widescreen||s.wide==WideAspect::R16x9)return resolution_at(height,s.widescreen);
++    if(s.wide==WideAspect::Native||s.wide==WideAspect::Phone)return {even(double(height)*wide_ratio(s.wide)),height};
+     if(s.wide==WideAspect::R16x10)return {even(double(height)*16.0/10.0),height};   // narrower than 16:9: its own width
+     if(output_aspect>0.f&&wide_ratio(s.wide)>output_aspect*WideTolerance){
+         if(output_aspect<=16.f/9.f*WideTolerance)return resolution_at(height,true);
+@@ -83,21 +89,22 @@ FrameLayout frame_layout(std::uint32_t bw,std::uint32_t bh,bool widescreen,float
+     const std::uint32_t h=std::min(fh,even(w/a));
+     return {w,0,std::int32_t((fh-h)/2u),std::int32_t(w),std::int32_t(h)};
+ }
+-const char* wide_label(WideAspect a){return a==WideAspect::R32x9?"32:9":a==WideAspect::R21x9?"21:9":a==WideAspect::R16x10?"16:10":"16:9";}
++const char* wide_label(WideAspect a){if(a==WideAspect::Native)return "native";if(a==WideAspect::Phone)return "19.5:9";return a==WideAspect::R32x9?"32:9":a==WideAspect::R21x9?"21:9":a==WideAspect::R16x10?"16:10":"16:9";}
+ const char* aspect_label(const VideoSettings& s){return s.aspect_screen?"screen":s.widescreen?wide_label(s.wide):"4:3";}
+ const char* aspect_name(bool widescreen,WideAspect a){
+-    static constexpr const char* Names[]{"4:3 Original","16:9 Wide","21:9 Ultra Wide","32:9 Ultra Wide+","16:10 Wide"};
++    static constexpr const char* Names[]{"4:3 Original","16:9 Wide","21:9 Ultra Wide","32:9 Ultra Wide+","16:10 Wide","Native","19.5:9"};
+     return widescreen?Names[1+unsigned(a)]:Names[0];
+ }
+ bool parse_aspect(const std::string& value,VideoSettings& s){
+     const auto v=trim(value);
+     if(v=="screen"){s.aspect_screen=true;s.aspect_set=true;return true;}   // the shape follows at supported()
+     if(v=="4:3"){s.widescreen=false;s.aspect_set=true;s.aspect_screen=false;return true;}
+-    for(auto a:{WideAspect::R16x9,WideAspect::R21x9,WideAspect::R32x9,WideAspect::R16x10})if(v==wide_label(a)){s.widescreen=true;s.wide=a;s.aspect_set=true;s.aspect_screen=false;return true;}
++    for(auto a:{WideAspect::R16x9,WideAspect::R21x9,WideAspect::R32x9,WideAspect::R16x10,WideAspect::Phone,WideAspect::Native})if(v==wide_label(a)){s.widescreen=true;s.wide=a;s.aspect_set=true;s.aspect_screen=false;return true;}
+     return false;
+ }
+ float wide_screen_width(float height){
+     const auto a=g_backend?g_backend->current().wide:WideAspect::R16x9;
++    if(a==WideAspect::Native||a==WideAspect::Phone)return height*wide_ratio(a);
+     return a==WideAspect::R32x9?height*32.f/9.f:a==WideAspect::R21x9?height*64.f/27.f:a==WideAspect::R16x10?height*16.f/10.f:height*16.f/9.f;
+ }
+ float output_aspect(){return g_backend?g_backend->output_aspect():16.f/9.f;}
+diff --git a/src/enhancements/video.hpp b/src/enhancements/video.hpp
+index 90708e5..f0c0f57 100644
+--- a/src/enhancements/video.hpp
++++ b/src/enhancements/video.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <atomic>
+ // Port enhancements (not in the PC game): display options a platform can offer
+ // beyond the original 640x480 4:3 screen. The game code never reads these; the
+ // platform layer applies them and extra rows of Options > Settings
+@@ -27,7 +28,12 @@ struct Resolution {
+ // The wide screen shapes (Hor+) a platform can offer besides the PC's 4:3:
+ // 16:9, 21:9 (64:27, as 2560x1080) and 32:9.
+ // R16x10 is narrower than 16:9 (PC 16:10 screens); appended so the older values keep their numbers.
+-enum class WideAspect : std::uint8_t { R16x9, R21x9, R32x9, R16x10 };
++enum class WideAspect : std::uint8_t { R16x9, R21x9, R32x9, R16x10, Native, Phone };
++extern unsigned panel_width,panel_height;
++inline std::atomic<bool> half_present{false};
++void detect_panel();
++inline float panel_ratio(){return float(panel_width)/panel_height;}
++inline Resolution balanced_panel(){return {(panel_width*2+1)/3,(panel_height*2+1)/3};}
+ 
+ // The resolution of a height in an aspect: 4:3 or 16:9 width (even).
+ Resolution resolution_at(std::uint32_t height,bool widescreen);
