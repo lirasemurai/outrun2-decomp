@@ -1,9 +1,9 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..15f3cdf
+index 0000000..4fcae2c
 --- /dev/null
 +++ b/ios/Info.plist.in
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,25 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 +<plist version="1.0"><dict>
@@ -13,8 +13,7 @@ index 0000000..15f3cdf
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
 +<key>CFBundleShortVersionString</key><string>0.2</string>
-+<key>CFBundleVersion</key><string>2</string>
-+<key>UIApplicationSupportsIndirectInputEvents</key><true/>
++<key>CFBundleVersion</key><string>3</string>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
 +<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -109,10 +108,10 @@ index 0000000..1c3b9bb
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..d2c4bc5
+index 0000000..de5f696
 --- /dev/null
 +++ b/ios/paths.mm
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,58 @@
 +// iOS version of mac/source/mac_paths.mm and display_rate.mm. The game folder
 +// lives in the app's Documents folder, which the Files app can see.
 +#include "mac_paths.hpp"
@@ -126,6 +125,7 @@ index 0000000..d2c4bc5
 +static std::string documents(){
 +    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject.fileSystemRepresentation;
 +}
++std::string input_mapping_path(){return documents()+"/gamecontrollerdb.txt";}
 +std::string application_folder(){
 +    @autoreleasepool {
 +        const std::string root=documents();
@@ -133,7 +133,6 @@ index 0000000..d2c4bc5
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
-+            setenv("OR2_IOS_DOCUMENTS",root.c_str(),1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
 +        }
@@ -159,8 +158,7 @@ index 0000000..d2c4bc5
 +        if(support){
 +            support=[support URLByAppendingPathComponent:@"OutRun/Saves" isDirectory:YES];
 +            if([manager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&e]){
-+                paths.saves=support.path.fileSystemRepresentation;
-+            std::fprintf(stderr,"[ios] saves: %s\n",paths.saves.c_str());return true;
++                paths.saves=support.path.fileSystemRepresentation;return true;
 +            }
 +        }
 +        error=e.localizedDescription.UTF8String;return false;
@@ -210,14 +208,17 @@ index cd1d948..613d2d3 100644
          auto* layer=(__bridge CAMetalLayer*)presenter.layer;
          auto& m=*metal_;
 diff --git a/mac/source/platform_api.cpp b/mac/source/platform_api.cpp
-index 5df9e6a..e0681cf 100644
+index 5df9e6a..d32d281 100644
 --- a/mac/source/platform_api.cpp
 +++ b/mac/source/platform_api.cpp
-@@ -13,28 +13,86 @@
+@@ -13,28 +13,89 @@
  #include <stdexcept>
  #include <thread>
  #include <algorithm>
 +#include <TargetConditionals.h>
++#if TARGET_OS_IOS
++namespace outrun::mac { std::string input_mapping_path(); }
++#endif
  namespace {
 +#if TARGET_OS_IOS
 +// Invisible touch zones, in screen fractions (x, y from the top left).
@@ -310,7 +311,7 @@ index 5df9e6a..e0681cf 100644
      // The game keys of the keyboard are read by the game itself through the original key
      // tables (read_keyboard below); Escape is the game's pause / back key there.
      if(p.l2>127)p.buttons|=L2;if(p.r2>127)p.buttons|=R2;
-@@ -76,6 +134,11 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
+@@ -76,18 +137,32 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
  }
  bool application_initialize(std::string& error){
      SDL_SetMainReady();
@@ -322,7 +323,20 @@ index 5df9e6a..e0681cf 100644
      // SDL leaves the DualSense / DualShock 4 motors off over Bluetooth unless asked
      // (it then switches the pad to its enhanced report mode): vibration needs them.
      SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE,"1");
-@@ -87,7 +150,7 @@ bool application_initialize(std::string& error){
+     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE,"1");
+     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS)<0){error=SDL_GetError();return false;}
++#if TARGET_OS_IOS
++    // Allow SDL mappings for additional axes and shifter buttons on exposed devices.
++    const auto mapping=outrun::mac::input_mapping_path();
++    std::error_code ec;
++    if(std::filesystem::is_regular_file(mapping,ec)){
++        const int n=SDL_GameControllerAddMappingsFromFile(mapping.c_str());
++        std::fprintf(stderr,"[pad] SDL mappings added: %d %s\n",n,n<0?SDL_GetError():"");
++    }
++#endif
+     initialized=true;running=true;
+     outrun::enhancements::set_vibration_output([](float low,float high){   // enhancements/vibration.hpp
+         if(controller)SDL_GameControllerRumble(controller,Uint16(low*65535.f),Uint16(high*65535.f),1000);});
      outrun::enhancements::dualsense::sdl_hd_start();   // hd_vibration on a DualSense: its actuators
      return true;
  }
@@ -331,7 +345,7 @@ index 5df9e6a..e0681cf 100644
  bool application_running(){return running;}
  void platform_sleep_ns(s64 ns){if(ns>0)std::this_thread::sleep_for(std::chrono::nanoseconds(ns));else std::this_thread::yield();}
  std::string application_home(int argc,char** argv){
-@@ -111,7 +174,18 @@ std::string application_retail_root(){return retail;}
+@@ -111,7 +186,18 @@ std::string application_retail_root(){return retail;}
  std::string application_cache(){return cache;}
  void consoleInit(void*){std::setvbuf(stdout,nullptr,_IOLBF,0);}void consoleUpdate(void*){std::fflush(stdout);}void consoleExit(void*){std::fflush(stdout);}
  void padConfigureInput(int,u64){}void padInitializeDefault(PadState* p){*p=PadState{};}
@@ -389,19 +403,3 @@ index c4f4910..9c73f66 100644
      }
  }
  void SetupDisplay::close(){
-diff --git a/src/enhancements/texture_packs.cpp b/src/enhancements/texture_packs.cpp
-index 78c102f..c698c08 100644
---- a/src/enhancements/texture_packs.cpp
-+++ b/src/enhancements/texture_packs.cpp
-@@ -907,6 +907,11 @@ bool g_load_available{};
- // OutRun2006Tweaks install copied whole into pc/ with its packs; r4dius 2026-11-01).
- std::string game_textures(const std::string& base,const char* sub){
-     std::error_code ec;const std::string own=base+"/textures/"+sub,pc=base+"/pc/textures/"+sub;
-+    // Prefer a user-supplied Files folder only when it exists.
-+    if(const char* docs=std::getenv("OR2_IOS_DOCUMENTS")){
-+        const auto visible=std::string(docs)+"/textures/"+sub;
-+        if(std::filesystem::is_directory(visible,ec))return visible;
-+    }
-     return std::filesystem::is_directory(own,ec)||!std::filesystem::is_directory(pc,ec)?own:pc;
- }
- // HD PACK's folder: none (off), the game's textures/load (load), else <launch folder>/packs/<pack>/
