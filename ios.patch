@@ -1,9 +1,9 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..8c2ca09
+index 0000000..15f3cdf
 --- /dev/null
 +++ b/ios/Info.plist.in
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 +<plist version="1.0"><dict>
@@ -12,8 +12,9 @@ index 0000000..8c2ca09
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.1</string>
-+<key>CFBundleVersion</key><string>1</string>
++<key>CFBundleShortVersionString</key><string>0.2</string>
++<key>CFBundleVersion</key><string>2</string>
++<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
 +<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
@@ -108,10 +109,10 @@ index 0000000..1c3b9bb
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..6e625d7
+index 0000000..d2c4bc5
 --- /dev/null
 +++ b/ios/paths.mm
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
 +// iOS version of mac/source/mac_paths.mm and display_rate.mm. The game folder
 +// lives in the app's Documents folder, which the Files app can see.
 +#include "mac_paths.hpp"
@@ -132,6 +133,7 @@ index 0000000..6e625d7
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
++            setenv("OR2_IOS_DOCUMENTS",root.c_str(),1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
 +        }
@@ -157,7 +159,8 @@ index 0000000..6e625d7
 +        if(support){
 +            support=[support URLByAppendingPathComponent:@"OutRun/Saves" isDirectory:YES];
 +            if([manager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&e]){
-+                paths.saves=support.path.fileSystemRepresentation;return true;
++                paths.saves=support.path.fileSystemRepresentation;
++            std::fprintf(stderr,"[ios] saves: %s\n",paths.saves.c_str());return true;
 +            }
 +        }
 +        error=e.localizedDescription.UTF8String;return false;
@@ -207,10 +210,10 @@ index cd1d948..613d2d3 100644
          auto* layer=(__bridge CAMetalLayer*)presenter.layer;
          auto& m=*metal_;
 diff --git a/mac/source/platform_api.cpp b/mac/source/platform_api.cpp
-index 5df9e6a..ef5e6ab 100644
+index 5df9e6a..e0681cf 100644
 --- a/mac/source/platform_api.cpp
 +++ b/mac/source/platform_api.cpp
-@@ -13,7 +13,31 @@
+@@ -13,28 +13,86 @@
  #include <stdexcept>
  #include <thread>
  #include <algorithm>
@@ -242,9 +245,64 @@ index 5df9e6a..ef5e6ab 100644
  bool initialized=false,running=true;
  std::string retail,cache;
  SDL_GameController* controller=nullptr;
-@@ -35,6 +59,9 @@ void read_pad(outrun::ps5::PadSample& p){
++// Keep SDL handles until unplugged. The first pad owns rumble.
++SDL_GameController* pads[4]{};
++void refresh_pads(){
++    int used=0;
++    for(auto* pad:pads)if(pad){
++        if(SDL_GameControllerGetAttached(pad))pads[used++]=pad;
++        else SDL_GameControllerClose(pad);
++    }
++    std::fill(pads+used,pads+4,nullptr);
++    const int count=SDL_NumJoysticks();
++    for(int i=0;i<count && used<(TARGET_OS_IOS?4:1);++i){
++        if(!SDL_IsGameController(i))continue;
++        const auto id=SDL_JoystickGetDeviceInstanceID(i);
++        if(id<0||std::any_of(pads,pads+used,[id](auto* pad){
++            return SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad))==id;
++        }))continue;
++        if(auto* pad=SDL_GameControllerOpen(i)){
++            pads[used++]=pad;
++            std::fprintf(stderr,"[pad] slot %d: %s, rumble %s\n",used,SDL_GameControllerName(pad),SDL_GameControllerHasRumble(pad)?"yes":"no");
++        }
++    }
++    controller=pads[0];
++}
+ void read_pad(outrun::ps5::PadSample& p){
+     using namespace outrun::ps5;
+     p=PadSample{};p.connected=true;
+-    if(controller&&!SDL_GameControllerGetAttached(controller)){SDL_GameControllerClose(controller);controller=nullptr;}
+-    if(!controller)for(int i=0;i<SDL_NumJoysticks();++i)if(SDL_IsGameController(i)){controller=SDL_GameControllerOpen(i);
+-        if(controller){std::fprintf(stderr,"[pad] %s, rumble %s\n",SDL_GameControllerName(controller),SDL_GameControllerHasRumble(controller)?"yes":"no");break;}}
+-    if(controller){
+-        auto axis=[&](SDL_GameControllerAxis a){const int v=SDL_GameControllerGetAxis(controller,a);return std::uint8_t(v<0?128+v*128/32768:128+v*127/32767);};
+-        p.left_x=axis(SDL_CONTROLLER_AXIS_LEFTX);p.left_y=axis(SDL_CONTROLLER_AXIS_LEFTY);
+-        p.right_x=axis(SDL_CONTROLLER_AXIS_RIGHTX);p.right_y=axis(SDL_CONTROLLER_AXIS_RIGHTY);
+-        p.l2=std::uint8_t(std::max(0,int(SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_TRIGGERLEFT)))*255/32767);
+-        p.r2=std::uint8_t(std::max(0,int(SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)))*255/32767);
++    refresh_pads();
++    for(auto* device:pads){
++        if(!device)break;
++        PadSample sample{};
++        auto axis=[&](SDL_GameControllerAxis a){const int v=SDL_GameControllerGetAxis(device,a);return std::uint8_t(v<0?128+v*128/32768:128+v*127/32767);};
++        sample.left_x=axis(SDL_CONTROLLER_AXIS_LEFTX);sample.left_y=axis(SDL_CONTROLLER_AXIS_LEFTY);
++        sample.right_x=axis(SDL_CONTROLLER_AXIS_RIGHTX);sample.right_y=axis(SDL_CONTROLLER_AXIS_RIGHTY);
++        sample.l2=std::uint8_t(std::max(0,int(SDL_GameControllerGetAxis(device,SDL_CONTROLLER_AXIS_TRIGGERLEFT)))*255/32767);
++        sample.r2=std::uint8_t(std::max(0,int(SDL_GameControllerGetAxis(device,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)))*255/32767);
+         const struct {SDL_GameControllerButton key;u64 bit;} bindings[]={
+             {SDL_CONTROLLER_BUTTON_A,Cross},{SDL_CONTROLLER_BUTTON_B,Circle},{SDL_CONTROLLER_BUTTON_X,Square},{SDL_CONTROLLER_BUTTON_Y,Triangle},
+             {SDL_CONTROLLER_BUTTON_START,Options},{SDL_CONTROLLER_BUTTON_BACK,Share},{SDL_CONTROLLER_BUTTON_LEFTSHOULDER,L1},{SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,R1},
              {SDL_CONTROLLER_BUTTON_DPAD_LEFT,Left},{SDL_CONTROLLER_BUTTON_DPAD_RIGHT,Right},{SDL_CONTROLLER_BUTTON_DPAD_UP,Up},{SDL_CONTROLLER_BUTTON_DPAD_DOWN,Down}};
-         for(auto b:bindings)if(SDL_GameControllerGetButton(controller,b.key))p.buttons|=b.bit;
+-        for(auto b:bindings)if(SDL_GameControllerGetButton(controller,b.key))p.buttons|=b.bit;
++        for(auto b:bindings)if(SDL_GameControllerGetButton(device,b.key))sample.buttons|=b.bit;
++        auto strongest=[](int a,int b){return std::abs(b-128)>std::abs(a-128)?b:a;};
++        p.left_x=strongest(p.left_x,sample.left_x);
++        p.left_y=strongest(p.left_y,sample.left_y);
++        p.right_x=strongest(p.right_x,sample.right_x);
++        p.right_y=strongest(p.right_y,sample.right_y);
++        p.l2=std::max(p.l2,sample.l2);
++        p.r2=std::max(p.r2,sample.r2);
++        p.buttons|=sample.buttons;
      }
 +#if TARGET_OS_IOS
 +    read_touch(p);
@@ -252,7 +310,7 @@ index 5df9e6a..ef5e6ab 100644
      // The game keys of the keyboard are read by the game itself through the original key
      // tables (read_keyboard below); Escape is the game's pause / back key there.
      if(p.l2>127)p.buttons|=L2;if(p.r2>127)p.buttons|=R2;
-@@ -76,6 +103,11 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
+@@ -76,6 +134,11 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
  }
  bool application_initialize(std::string& error){
      SDL_SetMainReady();
@@ -264,7 +322,16 @@ index 5df9e6a..ef5e6ab 100644
      // SDL leaves the DualSense / DualShock 4 motors off over Bluetooth unless asked
      // (it then switches the pad to its enhanced report mode): vibration needs them.
      SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE,"1");
-@@ -111,7 +143,18 @@ std::string application_retail_root(){return retail;}
+@@ -87,7 +150,7 @@ bool application_initialize(std::string& error){
+     outrun::enhancements::dualsense::sdl_hd_start();   // hd_vibration on a DualSense: its actuators
+     return true;
+ }
+-void application_shutdown(){outrun::enhancements::dualsense::sdl_hd_stop();outrun::enhancements::vibration_stop();outrun::enhancements::set_vibration_output({});if(controller)SDL_GameControllerClose(controller);controller=nullptr;if(initialized)SDL_Quit();initialized=false;running=false;}
++void application_shutdown(){outrun::enhancements::dualsense::sdl_hd_stop();outrun::enhancements::vibration_stop();outrun::enhancements::set_vibration_output({});for(auto& pad:pads){if(pad)SDL_GameControllerClose(pad);pad=nullptr;}controller=nullptr;if(initialized)SDL_Quit();initialized=false;running=false;}
+ bool application_running(){return running;}
+ void platform_sleep_ns(s64 ns){if(ns>0)std::this_thread::sleep_for(std::chrono::nanoseconds(ns));else std::this_thread::yield();}
+ std::string application_home(int argc,char** argv){
+@@ -111,7 +174,18 @@ std::string application_retail_root(){return retail;}
  std::string application_cache(){return cache;}
  void consoleInit(void*){std::setvbuf(stdout,nullptr,_IOLBF,0);}void consoleUpdate(void*){std::fflush(stdout);}void consoleExit(void*){std::fflush(stdout);}
  void padConfigureInput(int,u64){}void padInitializeDefault(PadState* p){*p=PadState{};}
@@ -322,3 +389,19 @@ index c4f4910..9c73f66 100644
      }
  }
  void SetupDisplay::close(){
+diff --git a/src/enhancements/texture_packs.cpp b/src/enhancements/texture_packs.cpp
+index 78c102f..c698c08 100644
+--- a/src/enhancements/texture_packs.cpp
++++ b/src/enhancements/texture_packs.cpp
+@@ -907,6 +907,11 @@ bool g_load_available{};
+ // OutRun2006Tweaks install copied whole into pc/ with its packs; r4dius 2026-11-01).
+ std::string game_textures(const std::string& base,const char* sub){
+     std::error_code ec;const std::string own=base+"/textures/"+sub,pc=base+"/pc/textures/"+sub;
++    // Prefer a user-supplied Files folder only when it exists.
++    if(const char* docs=std::getenv("OR2_IOS_DOCUMENTS")){
++        const auto visible=std::string(docs)+"/textures/"+sub;
++        if(std::filesystem::is_directory(visible,ec))return visible;
++    }
+     return std::filesystem::is_directory(own,ec)||!std::filesystem::is_directory(pc,ec)?own:pc;
+ }
+ // HD PACK's folder: none (off), the game's textures/load (load), else <launch folder>/packs/<pack>/
