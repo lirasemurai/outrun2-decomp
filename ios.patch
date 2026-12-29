@@ -1,6 +1,6 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..6041d0b
+index 0000000..ead76ed
 --- /dev/null
 +++ b/ios/Info.plist.in
 @@ -0,0 +1,26 @@
@@ -12,8 +12,8 @@ index 0000000..6041d0b
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.3</string>
-+<key>CFBundleVersion</key><string>4</string>
++<key>CFBundleShortVersionString</key><string>0.4</string>
++<key>CFBundleVersion</key><string>5</string>
 +<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
@@ -70,7 +70,7 @@ index 0000000..9888491
 +make install
 diff --git a/ios/ios.cmake b/ios/ios.cmake
 new file mode 100644
-index 0000000..1c3b9bb
+index 0000000..e83a3c9
 --- /dev/null
 +++ b/ios/ios.cmake
 @@ -0,0 +1,33 @@
@@ -103,16 +103,16 @@ index 0000000..1c3b9bb
 +target_compile_definitions(OutRunIOS PRIVATE OR2_MAC_HOST=1 OR2_MAC_SDL=1)
 +target_include_directories(OutRunIOS PRIVATE source "${CMAKE_CURRENT_BINARY_DIR}/generated")
 +target_link_libraries(OutRunIOS PRIVATE outrun_native_runtime outrun_ps5_platform SDL2::SDL2main SDL2::SDL2
-+    "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework UIKit" "-framework Foundation")
++    "-framework Accelerate" "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework UIKit" "-framework Foundation")
 +# The game keeps large contexts on the stack; the iOS default is only 1 MB.
 +target_link_options(OutRunIOS PRIVATE -Wl,-stack_size,0x1000000)
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..a98905e
+index 0000000..f3a9a1e
 --- /dev/null
 +++ b/ios/paths.mm
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,78 @@
 +// iOS version of mac/source/mac_paths.mm and display_rate.mm. The game folder
 +// lives in the app's Documents folder, which the Files app can see.
 +#include "mac_paths.hpp"
@@ -134,6 +134,7 @@ index 0000000..a98905e
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
++            std::fprintf(stdout,"[ios] build 5\n");
 +            setenv("OR2_HOST_ASYNC_MUSIC","1",1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
@@ -161,7 +162,10 @@ index 0000000..a98905e
 +            support=[support URLByAppendingPathComponent:@"OutRun/Saves" isDirectory:YES];
 +            if([manager createDirectoryAtURL:support withIntermediateDirectories:YES attributes:nil error:&e]){
 +                paths.saves=support.path.fileSystemRepresentation;
-+                std::fprintf(stderr,"[ios] documents=%s saves=%s\n",documents().c_str(),paths.saves.c_str());
++                const auto docs=documents();
++                const bool nested=docs.find("/Documents/Data/Application/")!=std::string::npos;
++                std::fprintf(stderr,"[ios] build=5 nested_container=%d saves_in_home=%d writable=%d\n",
++                    int(nested),int([support.path hasPrefix:NSHomeDirectory()]),int([manager isWritableFileAtPath:support.path]));
 +                return true;
 +            }
 +        }
@@ -203,7 +207,7 @@ index f833e37..cf2d194 100644
  # also used by the PS5 port.
  if(NOT TARGET outrun_ps5_platform)
 diff --git a/mac/source/main.cpp b/mac/source/main.cpp
-index 9c15595..cce50f6 100644
+index 9c15595..a418c25 100644
 --- a/mac/source/main.cpp
 +++ b/mac/source/main.cpp
 @@ -117,6 +117,7 @@ const char* const OptionsDefault=
@@ -228,7 +232,15 @@ index 9c15595..cce50f6 100644
      char line[256];
      while(std::fgets(line,sizeof line,f)){
          std::string l(line);while(!l.empty()&&(l.back()==10||l.back()==13||l.back()==32))l.pop_back();
-@@ -396,20 +402,24 @@ int main(int argc,char** argv){
+@@ -277,6 +283,7 @@ int main(int argc,char** argv){
+     rt::GameHost diag{};
+     MacAudioOutput audio;
+     diag.audio_output=&audio;
++    diag.audio_thread_setup=[]{(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0);};
+     diag.save_directory=rt::home();
+     // Port: the arcade texture worker in the background QoS class (the efficiency / idle cores).
+     outrun::mac_runtime::pack_http_install();   // DOWNLOAD PACK (enhancements/pack_download.hpp)
+@@ -396,20 +403,24 @@ int main(int argc,char** argv){
      // OR2_MAC_RENDER_SCALE environment variable, when set, still chooses the
      // starting resolution) and the frame rate, chosen before the window opens.
      auto start_video=g_options.video;
@@ -436,8 +448,30 @@ index 5df9e6a..d32d281 100644
  bool padIsConnected(const PadState* p){return p->sample.connected;}
  u64 padGetButtons(const PadState* p){return p->sample.buttons;}u64 padGetButtonsDown(const PadState* p){return p->down;}u64 padGetButtonsUp(const PadState* p){return p->up;}
  HidAnalogStickState padGetStickPos(const PadState* p,unsigned stick){const int x=stick?p->sample.right_x:p->sample.left_x,y=stick?p->sample.right_y:p->sample.left_y;return {(x-128)*256,-(y-128)*256};}
+diff --git a/mac/source/renderer.cpp b/mac/source/renderer.cpp
+index 18fb35f..5151e8c 100644
+--- a/mac/source/renderer.cpp
++++ b/mac/source/renderer.cpp
+@@ -304,6 +304,9 @@ struct RendererImpl {
+     // screen they are spaced 1/60 s apart (one 60 Hz tick each, as on the PC).
+     unsigned screen_hz{},screen_hz_age{};
+     std::chrono::steady_clock::time_point last_present{};
++    std::chrono::steady_clock::time_point deadline{},sample_start{},previous_swap{};
++    unsigned sample_count{},sample_rate{},sample_w{},sample_h{},late{};
++    double gpu_sum{},worst_ms{};
+     unsigned video_width{},video_height{},video_msaa{1};
+     float video_metalfx{};   // UPSCALING MetalFX: output / render size, 0 off
+     bool movie_visible{};
+@@ -365,6 +368,7 @@ bool mac_renderer_initialize(MacRenderer& renderer,const char* frontend_path,std
+ }
+ void mac_renderer_set_video(MacRenderer& renderer,unsigned width,unsigned height,bool widescreen,unsigned msaa,bool fxaa){
+     auto* r=static_cast<RendererImpl*>(renderer.impl);if(!r)return;
++    if(g_widescreen==widescreen&&r->video_width==width&&r->video_height==height&&r->video_msaa==msaa&&r->video_fxaa==fxaa)return;
+     g_widescreen=widescreen;r->video_width=width;r->video_height=height;r->video_msaa=msaa;r->video_fxaa=fxaa;r->video_pending=true;
+ }
+ bool mac_renderer_metalfx_available(const MacRenderer& renderer){
 diff --git a/mac/source/renderer_present.inc b/mac/source/renderer_present.inc
-index db2cf85..95657ef 100644
+index db2cf85..64aa2ed 100644
 --- a/mac/source/renderer_present.inc
 +++ b/mac/source/renderer_present.inc
 @@ -12,7 +12,8 @@ enhancements::FrameLayout frame_shape(RendererImpl& r){
@@ -462,19 +496,48 @@ index db2cf85..95657ef 100644
          auto& display=*r.display;display.clear();
          if(r.start_loading_visible){
              const auto index=r.loading_scene_index+r.loading_scene_offset;
-@@ -86,8 +90,8 @@ bool present_frame(RendererImpl& r){
+@@ -85,12 +89,34 @@ bool present_frame(RendererImpl& r){
+             }
          }
          if(!display.present(r.last_error))return false;
-         if(r.screen_hz_age++%120u==0u)r.screen_hz=screen_max_frames_per_second();   // the window may move to another screen
+-        if(r.screen_hz_age++%120u==0u)r.screen_hz=screen_max_frames_per_second();   // the window may move to another screen
 -        if(enhancements::display_rate()<=60u&&r.screen_hz>=100u){
 -            const auto due=r.last_present+std::chrono::microseconds(16667);
-+        if(half||(enhancements::display_rate()<=60u&&r.screen_hz>=100u)){
-+            const auto due=r.last_present+std::chrono::microseconds(half?33333:16667);
-             if(std::chrono::steady_clock::now()<due)std::this_thread::sleep_until(due);
+-            if(std::chrono::steady_clock::now()<due)std::this_thread::sleep_until(due);
++        using Clock=std::chrono::steady_clock;
++        const auto swap=Clock::now();
++        const unsigned rate=half?30u:std::max(60u,unsigned(enhancements::display_rate()));
++        const unsigned w=r.device->presentation_width(),h=r.device->presentation_height();
++        const auto period=std::chrono::nanoseconds(1000000000ull/rate);
++        if(rate!=r.sample_rate||w!=r.sample_w||h!=r.sample_h||swap-r.previous_swap>std::chrono::seconds(1)){
++            r.sample_rate=rate;r.sample_w=w;r.sample_h=h;
++            r.sample_start=r.deadline=swap;
++            r.sample_count=r.late=0;r.gpu_sum=r.worst_ms=0;
++            std::fprintf(stderr,"[display] target=%u buffer=%ux%u msaa=%u fxaa=%d\n",rate,w,h,r.video_msaa,int(r.video_fxaa));
++        }else{
++            const double ms=std::chrono::duration<double,std::milli>(swap-r.previous_swap).count();
++            ++r.sample_count;r.worst_ms=std::max(ms,r.worst_ms);
++            r.gpu_sum+=r.stats.last_gpu_ns*1e-6;
++            if(ms>1500.0/rate)++r.late;
++            const double seconds=std::chrono::duration<double>(swap-r.sample_start).count();
++            if(seconds>=5.0){
++                std::fprintf(stderr,"[perf] target=%u buffer=%ux%u fps=%.2f mean_ms=%.2f max_ms=%.2f gpu_ms=%.2f late=%u/%u\n",
++                  rate,w,h,r.sample_count/seconds,seconds*1000/r.sample_count,r.worst_ms,r.gpu_sum/r.sample_count,r.late,r.sample_count);
++                r.sample_start=swap;r.sample_count=r.late=0;r.gpu_sum=r.worst_ms=0;
++            }
          }
-         r.last_present=std::chrono::steady_clock::now();
+-        r.last_present=std::chrono::steady_clock::now();
++        r.previous_swap=swap;
++        // Never stack a fixed 60 Hz timer on top of the selected rate.
++        if(swap>r.deadline+period)r.deadline=swap;
++        if(swap<r.deadline)std::this_thread::sleep_until(r.deadline);
++        r.last_present=Clock::now();
++        r.deadline+=period;
+         const auto us=std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count());
+         ++r.raster_frames;r.raster_us+=us;r.raster_peak_us=std::max(r.raster_peak_us,us);
+         return true;
 diff --git a/mac/source/sdl_backend.cpp b/mac/source/sdl_backend.cpp
-index a22670b..dfbb217 100644
+index a22670b..c6444d7 100644
 --- a/mac/source/sdl_backend.cpp
 +++ b/mac/source/sdl_backend.cpp
 @@ -9,6 +9,7 @@
@@ -490,7 +553,7 @@ index a22670b..dfbb217 100644
      const int window_width=int(w),window_height=int(h);
  #endif
 -    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,(hidden_window()?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN)|SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
-+    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,(hidden_window()?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN)|SDL_WINDOW_ALLOW_HIGHDPI
++    window_=SDL_CreateWindow("OutRun 2006 macOS",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,window_width,window_height,SDL_WINDOW_HIDDEN|SDL_WINDOW_ALLOW_HIGHDPI
 +#if TARGET_OS_IOS
 +        |SDL_WINDOW_BORDERLESS
 +#endif
@@ -498,20 +561,57 @@ index a22670b..dfbb217 100644
      if(!window_){error=SDL_GetError();return false;}
      SDL_SetHint(SDL_HINT_RENDER_DRIVER,"metal");
      renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
+@@ -54,6 +59,11 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
+     }
+     if(!renderer_){error=SDL_GetError();return false;}
+     if(SDL_RenderSetLogicalSize(renderer_,int(w),int(h))<0){error=SDL_GetError();return false;}
++    // Attach the Metal view before UIKit starts the appearance transition.
++    if(!hidden_window())SDL_ShowWindow(window_);
++    int dw=0,dh=0;
++    SDL_GetRendererOutputSize(renderer_,&dw,&dh);
++    std::fprintf(stderr,"[ios] drawable=%dx%d\n",dw,dh);
+     SDL_SetRenderDrawBlendMode(renderer_,SDL_BLENDMODE_BLEND);
+     std::fprintf(stdout,"macOS display: SDL driver=%s, Metal D3D9 rasterisation + Metal composition\n",SDL_GetCurrentVideoDriver());
+     return true;
+@@ -137,19 +147,7 @@ bool SdlDisplay::present(std::string& error){
+ #endif
+     SDL_ClearError();SDL_RenderPresent(renderer_);
+     if(*SDL_GetError()){error=SDL_GetError();return false;}
+-    // One recovered simulation tick per presentation: keep the PC's 60 Hz
+-    // on Retina screens and external monitors with different refresh rates.
+-#ifdef OR2_MAC_HOST
+-    // Throughput measurements: OR2_MAC_UNPACED=1 (with SDL_RENDER_VSYNC=0) presents as fast as possible.
+-    static const bool unpaced=std::getenv("OR2_MAC_UNPACED")!=nullptr;
+-    if(unpaced)return true;
+-#endif
+-    constexpr auto frame_period=std::chrono::nanoseconds(1000000000/60);
+-    const auto now=std::chrono::steady_clock::now();
+-    if(next_frame_==std::chrono::steady_clock::time_point{})next_frame_=now;
+-    next_frame_+=frame_period;
+-    if(now>next_frame_)next_frame_=now;
+-    std::this_thread::sleep_until(next_frame_);
++    // The presenter owns pacing, including ProMotion.
+     return true;
+ }
+ }
 diff --git a/mac/source/setup_display.cpp b/mac/source/setup_display.cpp
-index c4f4910..a69fc4c 100644
+index c4f4910..f1556f8 100644
 --- a/mac/source/setup_display.cpp
 +++ b/mac/source/setup_display.cpp
-@@ -4,7 +4,7 @@ namespace outrun::mac_runtime {
+@@ -4,10 +4,11 @@ namespace outrun::mac_runtime {
  void SetupDisplay::show(const platform::SetupScreen& screen){
      if(!window_){
          window_=SDL_CreateWindow("OutRun 2006: Coast 2 Coast",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
 -                                 screen.width(),screen.height(),SDL_WINDOW_ALLOW_HIGHDPI);
-+                                 screen.width(),screen.height(),SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_BORDERLESS);
++                                 screen.width(),screen.height(),SDL_WINDOW_HIDDEN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_BORDERLESS);
          if(!window_)return;
          renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
          if(!renderer_)renderer_=SDL_CreateRenderer(window_,-1,0);
-@@ -29,7 +29,7 @@ void SetupDisplay::wait_for_close(){
++        SDL_ShowWindow(window_);
+         if(renderer_){
+             SDL_RenderSetLogicalSize(renderer_,screen.width(),screen.height());
+             texture_=SDL_CreateTexture(renderer_,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STREAMING,screen.width(),screen.height());
+@@ -29,7 +30,7 @@ void SetupDisplay::wait_for_close(){
          SDL_Event e;
          if(!SDL_WaitEventTimeout(&e,100))continue;
          if(e.type==SDL_QUIT||(e.type==SDL_WINDOWEVENT&&e.window.event==SDL_WINDOWEVENT_CLOSE)||
@@ -664,3 +764,74 @@ index 90708e5..f0c0f57 100644
  
  // The resolution of a height in an aspect: 4:3 or 16:9 width (even).
  Resolution resolution_at(std::uint32_t height,bool widescreen);
+diff --git a/src/runtime/game_host.cpp b/src/runtime/game_host.cpp
+index ddc8f41..696c068 100644
+--- a/src/runtime/game_host.cpp
++++ b/src/runtime/game_host.cpp
+@@ -265,6 +265,9 @@ bool pump_audio(GameHost& s){
+     }
+     if(queued+need>MaxQueuedFrames){
+         const auto drop=std::min<std::uint64_t>(need,queued+need-MaxQueuedFrames);
++        if(s.audio_drops<16||s.audio_drops%64==0)
++            std::fprintf(stderr,"[audio] cap event=%llu queued_ms=%.1f needed_ms=%.1f skipped_ms=%.1f\n",
++              (unsigned long long)s.audio_drops+1,queued/48.,need/48.,drop/48.);
+         s.audio_dropped+=drop;need-=drop;++s.audio_drops;
+         s.menu_audio.skip_movie(std::size_t(drop));   // the movie's sound skips the same time (in step with its pictures)
+     }
+diff --git a/src/system/title_movie.cpp b/src/system/title_movie.cpp
+index d7dd0d3..e7f6fb4 100644
+--- a/src/system/title_movie.cpp
++++ b/src/system/title_movie.cpp
+@@ -2,6 +2,9 @@
+ #include "system/port_fault.hpp"
+ #include <cmath>
+ #if defined(OUTRUN_WITH_FFMPEG)
++#include <cstdio>
++#include <utility>
++#include <Accelerate/Accelerate.h>
+ #include <condition_variable>
+ #include <mutex>
+ extern "C" {
+@@ -12,7 +15,28 @@ extern "C" {
+ }
+ namespace outrun::platform {
+ namespace {
++// Accelerate supports planar limited-range BT.601. Preserve swscale for
++// other matrices, odd sizes, negative strides and unsupported pixel formats.
++static bool ios_rgba(const AVFrame& f,std::uint8_t* dst){
++    if(f.format!=AV_PIX_FMT_YUV420P||f.color_range==AVCOL_RANGE_JPEG||
++       (f.colorspace!=AVCOL_SPC_UNSPECIFIED&&f.colorspace!=AVCOL_SPC_SMPTE170M&&f.colorspace!=AVCOL_SPC_BT470BG)||
++       (f.width&1)||(f.height&1)||f.linesize[0]<f.width||f.linesize[1]<f.width/2||f.linesize[2]<f.width/2)return false;
++    static const auto info=[]{
++        vImage_YpCbCrToARGB conversion{};
++        vImage_YpCbCrPixelRange range={16,128,235,240,255,0,255,0};
++        auto err=vImageConvert_YpCbCrToARGB_GenerateConversion(kvImage_YpCbCrToARGBMatrix_ITU_R_601_4,
++            &range,&conversion,kvImage420Yp8_Cb8_Cr8,kvImageARGB8888,kvImageNoFlags);
++        return std::make_pair(conversion,err);
++    }();
++    if(info.second!=kvImageNoError)return false;
++    const size_t w=f.width,h=f.height;
++    vImage_Buffer y{f.data[0],h,w,size_t(f.linesize[0])},cb{f.data[1],h/2,w/2,size_t(f.linesize[1])},
++        cr{f.data[2],h/2,w/2,size_t(f.linesize[2])},out{dst,h,w,w*4};
++    const uint8_t rgba[]={1,2,3,0};
++    return vImageConvert_420Yp8_Cb8_Cr8ToARGB8888(&y,&cb,&cr,&out,&info.first,rgba,255,kvImageNoFlags)==kvImageNoError;
++}
+ struct Decoder {
++    bool conversion_logged{};
+     AVFormatContext* format{};AVCodecContext* codec{};AVFrame* frame{};
+     AVPacket* packet{};SwsContext* scale{};int stream{-1};double fps{};
+     bool draining{};unsigned width{},height{};
+@@ -81,7 +105,12 @@ bool decode_frame(Decoder* d,std::vector<std::int16_t>& audio_,std::uint64_t& au
+         }
+     }
+     if(d->frame->width!=int(d->width)||d->frame->height!=int(d->height))return fail(error,"title movie changed dimensions");
+-    if(rgba){
++    const bool accelerated=rgba&&ios_rgba(*d->frame,rgba);
++    if(rgba&&!d->conversion_logged){
++        std::fprintf(stderr,"[movie] conversion=%s\n",accelerated?"vImage":"swscale");
++        d->conversion_logged=true;
++    }
++    if(rgba&&!accelerated){
+         d->scale=sws_getCachedContext(d->scale,int(d->width),int(d->height),AVPixelFormat(d->frame->format),
+             int(d->width),int(d->height),AV_PIX_FMT_RGBA,SWS_BILINEAR,nullptr,nullptr,nullptr);
+         if(!d->scale)return fail(error,"title movie color conversion failed");
