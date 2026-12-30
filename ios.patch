@@ -1,6 +1,6 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..ead76ed
+index 0000000..2adc5f9
 --- /dev/null
 +++ b/ios/Info.plist.in
 @@ -0,0 +1,26 @@
@@ -12,8 +12,8 @@ index 0000000..ead76ed
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.4</string>
-+<key>CFBundleVersion</key><string>5</string>
++<key>CFBundleShortVersionString</key><string>0.5</string>
++<key>CFBundleVersion</key><string>6</string>
 +<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
@@ -109,10 +109,10 @@ index 0000000..e83a3c9
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..f3a9a1e
+index 0000000..85e0a0d
 --- /dev/null
 +++ b/ios/paths.mm
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,99 @@
 +// iOS version of mac/source/mac_paths.mm and display_rate.mm. The game folder
 +// lives in the app's Documents folder, which the Files app can see.
 +#include "mac_paths.hpp"
@@ -134,7 +134,7 @@ index 0000000..f3a9a1e
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
-+            std::fprintf(stdout,"[ios] build 5\n");
++            std::fprintf(stdout,"[ios] build 6\n");
 +            setenv("OR2_HOST_ASYNC_MUSIC","1",1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
@@ -164,7 +164,7 @@ index 0000000..f3a9a1e
 +                paths.saves=support.path.fileSystemRepresentation;
 +                const auto docs=documents();
 +                const bool nested=docs.find("/Documents/Data/Application/")!=std::string::npos;
-+                std::fprintf(stderr,"[ios] build=5 nested_container=%d saves_in_home=%d writable=%d\n",
++                std::fprintf(stderr,"[ios] build=6 nested_container=%d saves_in_home=%d writable=%d\n",
 +                    int(nested),int([support.path hasPrefix:NSHomeDirectory()]),int([manager isWritableFileAtPath:support.path]));
 +                return true;
 +            }
@@ -190,6 +190,27 @@ index 0000000..f3a9a1e
 +    }
 +    std::fprintf(stderr,"[ios] landscape panel %ux%u\n",panel_width,panel_height);
 +}
++}
++
++// Keep UIKit on the main thread. The renderer consumes a scalar in 480-line HUD units.
++namespace outrun::enhancements { void set_left_inset(float); }
++extern "C" void ios_update_hud(){
++    dispatch_async(dispatch_get_main_queue(), ^{
++        UIWindow* window=nil;
++        for(UIScene* scene in UIApplication.sharedApplication.connectedScenes){
++            if(![scene isKindOfClass:UIWindowScene.class])continue;
++            window=((UIWindowScene*)scene).keyWindow;
++            if(window)break;
++        }
++        // SDL2 also supports the legacy app delegate without a scene manifest.
++        if(!window)window=UIApplication.sharedApplication.keyWindow;
++        if(!window)return;
++        const CGSize size=window.bounds.size;
++        if(size.width<=size.height||size.height<=0)return;
++        const float left=float(window.safeAreaInsets.left*480.0/size.height);
++        outrun::enhancements::set_left_inset(left);
++        std::fprintf(stderr,"[hud] safe left %.1f in 480-line units\n",left);
++    });
 +}
 diff --git a/mac/CMakeLists.txt b/mac/CMakeLists.txt
 index f833e37..cf2d194 100644
@@ -268,8 +289,20 @@ index 9c15595..a418c25 100644
      if(!renderer_ready){
          consoleInit(nullptr);console_live=true;std::printf("OutRunMac r001 renderer initialization failed.\n\n%s\n\nPress Options to exit.\n",error.c_str());write_failure_log(5u,"renderer",error.c_str());consoleUpdate(nullptr);
          if(!report_device_failure(error))wait_for_plus(pad);
+diff --git a/mac/source/metal_d3d9.hpp b/mac/source/metal_d3d9.hpp
+index 675722d..594119d 100644
+--- a/mac/source/metal_d3d9.hpp
++++ b/mac/source/metal_d3d9.hpp
+@@ -20,6 +20,7 @@ public:
+     std::uint8_t* lock(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t) override;
+     void begin_frame();
+     void end_frame();
++    void wait_scene();
+     // Occlusion queries (the sun glare, 4114E0) counted by the GPU: the samples of the draws
+     // between BEGIN and END, ready once their command buffer has completed (S_FALSE before, as D3D9).
+     double occlusion_sample_density()override;
 diff --git a/mac/source/metal_d3d9.mm b/mac/source/metal_d3d9.mm
-index cd1d948..613d2d3 100644
+index cd1d948..ed4439d 100644
 --- a/mac/source/metal_d3d9.mm
 +++ b/mac/source/metal_d3d9.mm
 @@ -8,6 +8,7 @@
@@ -280,7 +313,42 @@ index cd1d948..613d2d3 100644
  #include <algorithm>
  #include <cstdio>
  #include <cstring>
-@@ -481,7 +482,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
+@@ -120,9 +121,16 @@ struct MetalD3D9Device::Impl {
+         auto b=vertex_buffers[vertex_buffer_index];offset=vertex_offset;
+         std::memcpy(static_cast<char*>(b.contents)+offset,source,bytes);vertex_offset+=padded;return b;
+     }
++    bool submitted=false;
++    void submit(){
++        if(submitted||!command)return;
++        finish_encoder();
++        [command commit];submitted=true;
++    }
+     void finish(){
+-        finish_encoder();if(!command)return;
+-        [command commit];[command waitUntilCompleted];
++        if(!command)return;
++        submit();
++        [command waitUntilCompleted];submitted=false;
+         if(command.status!=MTLCommandBufferStatusCompleted)metal_error(command.error,"D3D9 Metal command");
+         const auto* values=static_cast<const std::uint64_t*>(visibility.contents);
+         for(unsigned i=0;i<samples;++i)owner.pixels_shaded+=values[i];
+@@ -458,10 +466,13 @@ void MetalD3D9Device::finish_scene(){
+         ++fxaa_passes;
+     }
+ }
++void MetalD3D9Device::wait_scene(){metal_->finish();}
+ void MetalD3D9Device::end_frame(){
+     if(msaa_live_||metalfx_live_){const auto target=colour_target_;colour_target_=BackBuffer;finish_scene();colour_target_=target;}   // no 2D layer this frame
+-    metal_->finish();
+-    if(!direct_present())readback();   // direct presentation reads the back buffer on the GPU
++    // SDL can prepare its drawable while this buffer runs. Fence before
++    // presenting on SDL's queue, before query reads and before arena reuse.
++    if(direct_present())metal_->submit();
++    else readback();   // direct presentation reads the back buffer on the GPU
+ }
+ namespace {
+ const char* const PresentSource=R"(#include <metal_stdlib>
+@@ -481,7 +492,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
      @autoreleasepool {
          presenter_={};
          // Throughput measurements (OR2_MAC_UNPACED): presents are not tied to the screen refresh.
@@ -290,11 +358,28 @@ index cd1d948..613d2d3 100644
          if(!presenter.layer||!presenter.encoder||std::getenv("OR2_MAC_READBACK_PRESENT"))return false;
          auto* layer=(__bridge CAMetalLayer*)presenter.layer;
          auto& m=*metal_;
+@@ -503,6 +516,8 @@ void MetalD3D9Device::present_to(float x,float y,float width,float height){
+         // so the scene lands between them and the 2D layer queued afterwards.
+         auto e=(__bridge id<MTLRenderCommandEncoder>)presenter_.encoder(presenter_.user);
+         require(e!=nil,"SDL Metal pass unavailable");
++        // Even an implicit SDL flush must only see a complete source texture.
++        m.finish();
+         const auto size=((__bridge CAMetalLayer*)presenter_.layer).drawableSize;
+         const int w=int(size.width),h=int(size.height);
+         [e setRenderPipelineState:m.present];
 diff --git a/mac/source/platform_api.cpp b/mac/source/platform_api.cpp
-index 5df9e6a..d32d281 100644
+index 5df9e6a..025746e 100644
 --- a/mac/source/platform_api.cpp
 +++ b/mac/source/platform_api.cpp
-@@ -13,28 +13,89 @@
+@@ -1,6 +1,7 @@
+ // macOS platform adapter; uses the portable input mapping from the reference.
+ #define SDL_MAIN_HANDLED
+ #include <SDL.h>
++extern "C" void ios_update_hud();
+ #include "platform_api.hpp"
+ #include "enhancements/vibration.hpp"
+ #include "enhancements/dualsense_sdl.hpp"
+@@ -13,28 +14,89 @@
  #include <stdexcept>
  #include <thread>
  #include <algorithm>
@@ -394,7 +479,7 @@ index 5df9e6a..d32d281 100644
      // The game keys of the keyboard are read by the game itself through the original key
      // tables (read_keyboard below); Escape is the game's pause / back key there.
      if(p.l2>127)p.buttons|=L2;if(p.r2>127)p.buttons|=R2;
-@@ -76,18 +137,32 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
+@@ -76,18 +138,32 @@ void read_keyboard(std::array<std::uint8_t,256>& out){
  }
  bool application_initialize(std::string& error){
      SDL_SetMainReady();
@@ -428,7 +513,7 @@ index 5df9e6a..d32d281 100644
  bool application_running(){return running;}
  void platform_sleep_ns(s64 ns){if(ns>0)std::this_thread::sleep_for(std::chrono::nanoseconds(ns));else std::this_thread::yield();}
  std::string application_home(int argc,char** argv){
-@@ -111,7 +186,18 @@ std::string application_retail_root(){return retail;}
+@@ -111,7 +187,21 @@ std::string application_retail_root(){return retail;}
  std::string application_cache(){return cache;}
  void consoleInit(void*){std::setvbuf(stdout,nullptr,_IOLBF,0);}void consoleUpdate(void*){std::fflush(stdout);}void consoleExit(void*){std::fflush(stdout);}
  void padConfigureInput(int,u64){}void padInitializeDefault(PadState* p){*p=PadState{};}
@@ -436,10 +521,13 @@ index 5df9e6a..d32d281 100644
 +void padUpdate(PadState* p){SDL_Event event;while(SDL_PollEvent(&event))if(event.type==SDL_QUIT)running=false;
 +#if TARGET_OS_IOS
 +    // iOS refuses GPU work in the background: hold the game here until it returns.
++    else if(event.type==SDL_WINDOWEVENT&&(event.window.event==SDL_WINDOWEVENT_SHOWN||
++            event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED||event.window.event==SDL_WINDOWEVENT_DISPLAY_CHANGED))
++        ios_update_hud();
 +    else if(event.type==SDL_APP_WILLENTERBACKGROUND){
 +        SDL_Event next;
 +        while(running&&SDL_WaitEvent(&next)){
-+            if(next.type==SDL_APP_DIDENTERFOREGROUND)break;
++            if(next.type==SDL_APP_DIDENTERFOREGROUND){ios_update_hud();break;}
 +            if(next.type==SDL_QUIT||next.type==SDL_APP_TERMINATING)running=false;
 +        }
 +    }
@@ -471,7 +559,7 @@ index 18fb35f..5151e8c 100644
  }
  bool mac_renderer_metalfx_available(const MacRenderer& renderer){
 diff --git a/mac/source/renderer_present.inc b/mac/source/renderer_present.inc
-index db2cf85..64aa2ed 100644
+index db2cf85..abf47b1 100644
 --- a/mac/source/renderer_present.inc
 +++ b/mac/source/renderer_present.inc
 @@ -12,7 +12,8 @@ enhancements::FrameLayout frame_shape(RendererImpl& r){
@@ -484,31 +572,45 @@ index db2cf85..64aa2ed 100644
  #ifdef OR2_MAC_HOST
          if(const char* n=std::getenv("OR2_MAC_RENDER_EVERY")){
              const auto every=std::max(1ul,std::strtoul(n,nullptr,10));rasterize=r.stats.frames%every==0u;
-@@ -46,7 +47,10 @@ bool present_frame(RendererImpl& r){
-         if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
-         if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
+@@ -43,10 +44,12 @@ bool present_frame(RendererImpl& r){
+             if(!r.device->errors.empty())throw std::runtime_error(r.device->errors.back());
+         }
+         {ProfileScope fence(profile_key(ProfileRenderer,0,ProfPcFence));r.device->end_frame();}
+-        if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
+-        if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
          r.device->count_only=false;
 -        if(!rasterize)return true;
 +        if(!rasterize){
++            r.device->wait_scene();
 +            if(half)std::this_thread::sleep_until(r.last_present+std::chrono::microseconds(16667));
 +            return true;
 +        }
          auto& display=*r.display;display.clear();
          if(r.start_loading_visible){
              const auto index=r.loading_scene_index+r.loading_scene_offset;
-@@ -85,12 +89,34 @@ bool present_frame(RendererImpl& r){
+@@ -84,13 +87,41 @@ bool present_frame(RendererImpl& r){
+                         const auto& t=r.frontend.textures[slot];display.quad(make_animated_frontend_quad(r.frontend,d,0u),display.texels(&t,t.format,t.width,t.height,t.bytes),t.width,t.height);}}
              }
          }
++        {ProfileScope fence(profile_key(ProfileRenderer,0,ProfPcFence));r.device->wait_scene();}
++        if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
++        if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
++        using Clock=std::chrono::steady_clock;
++        const unsigned rate=half?30u:std::max(60u,unsigned(enhancements::display_rate()));
++        const unsigned w=r.device->presentation_width(),h=r.device->presentation_height();
++        const auto period=std::chrono::nanoseconds(1000000000ull/rate);
++        const auto ready=Clock::now();
++        // Pace before the swap, so alternating short and long renders do not
++        // translate directly into uneven display intervals. Rebase after stalls.
++        if(rate!=r.sample_rate||w!=r.sample_w||h!=r.sample_h||ready>r.deadline+period)
++            r.deadline=ready;
++        if(ready<r.deadline)std::this_thread::sleep_until(r.deadline);
          if(!display.present(r.last_error))return false;
 -        if(r.screen_hz_age++%120u==0u)r.screen_hz=screen_max_frames_per_second();   // the window may move to another screen
 -        if(enhancements::display_rate()<=60u&&r.screen_hz>=100u){
 -            const auto due=r.last_present+std::chrono::microseconds(16667);
 -            if(std::chrono::steady_clock::now()<due)std::this_thread::sleep_until(due);
-+        using Clock=std::chrono::steady_clock;
 +        const auto swap=Clock::now();
-+        const unsigned rate=half?30u:std::max(60u,unsigned(enhancements::display_rate()));
-+        const unsigned w=r.device->presentation_width(),h=r.device->presentation_height();
-+        const auto period=std::chrono::nanoseconds(1000000000ull/rate);
 +        if(rate!=r.sample_rate||w!=r.sample_w||h!=r.sample_h||swap-r.previous_swap>std::chrono::seconds(1)){
 +            r.sample_rate=rate;r.sample_w=w;r.sample_h=h;
 +            r.sample_start=r.deadline=swap;
@@ -528,19 +630,24 @@ index db2cf85..64aa2ed 100644
          }
 -        r.last_present=std::chrono::steady_clock::now();
 +        r.previous_swap=swap;
-+        // Never stack a fixed 60 Hz timer on top of the selected rate.
-+        if(swap>r.deadline+period)r.deadline=swap;
-+        if(swap<r.deadline)std::this_thread::sleep_until(r.deadline);
-+        r.last_present=Clock::now();
-+        r.deadline+=period;
++        r.last_present=swap;
++        r.deadline=std::max(r.deadline+period,swap+period/2);
          const auto us=std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count());
          ++r.raster_frames;r.raster_us+=us;r.raster_peak_us=std::max(r.raster_peak_us,us);
          return true;
 diff --git a/mac/source/sdl_backend.cpp b/mac/source/sdl_backend.cpp
-index a22670b..c6444d7 100644
+index a22670b..ed8e1ad 100644
 --- a/mac/source/sdl_backend.cpp
 +++ b/mac/source/sdl_backend.cpp
-@@ -9,6 +9,7 @@
+@@ -1,6 +1,7 @@
+ // macOS adaptation of ps5/source/sdl_backend.cpp; reference baseline remains unchanged.
+ #define SDL_MAIN_HANDLED
+ #include <SDL.h>
++extern "C" void ios_update_hud();
+ #include "sdl_backend.hpp"
+ #include "platform/pc_dds.hpp"
+ #include <algorithm>
+@@ -9,6 +10,7 @@
  #include <filesystem>
  #include <stdexcept>
  #include <thread>
@@ -548,7 +655,7 @@ index a22670b..c6444d7 100644
  
  namespace outrun::mac_runtime {
  namespace {
-@@ -44,7 +45,11 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
+@@ -44,7 +46,11 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
  #else
      const int window_width=int(w),window_height=int(h);
  #endif
@@ -561,19 +668,19 @@ index a22670b..c6444d7 100644
      if(!window_){error=SDL_GetError();return false;}
      SDL_SetHint(SDL_HINT_RENDER_DRIVER,"metal");
      renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
-@@ -54,6 +59,11 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
+@@ -54,6 +60,11 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
      }
      if(!renderer_){error=SDL_GetError();return false;}
      if(SDL_RenderSetLogicalSize(renderer_,int(w),int(h))<0){error=SDL_GetError();return false;}
 +    // Attach the Metal view before UIKit starts the appearance transition.
-+    if(!hidden_window())SDL_ShowWindow(window_);
++    if(!hidden_window()){SDL_ShowWindow(window_);ios_update_hud();}
 +    int dw=0,dh=0;
 +    SDL_GetRendererOutputSize(renderer_,&dw,&dh);
 +    std::fprintf(stderr,"[ios] drawable=%dx%d\n",dw,dh);
      SDL_SetRenderDrawBlendMode(renderer_,SDL_BLENDMODE_BLEND);
      std::fprintf(stdout,"macOS display: SDL driver=%s, Metal D3D9 rasterisation + Metal composition\n",SDL_GetCurrentVideoDriver());
      return true;
-@@ -137,19 +147,7 @@ bool SdlDisplay::present(std::string& error){
+@@ -137,19 +148,7 @@ bool SdlDisplay::present(std::string& error){
  #endif
      SDL_ClearError();SDL_RenderPresent(renderer_);
      if(*SDL_GetError()){error=SDL_GetError();return false;}
@@ -673,18 +780,37 @@ index 1e4b675..9eda63b 100644
      std::uint32_t start_rate_{60},saved_rate_{60};   // the rate of this launch; the one loaded from options.ini
      Push push_;
 diff --git a/src/enhancements/hud_widescreen.cpp b/src/enhancements/hud_widescreen.cpp
-index 741b08d..34aeef2 100644
+index 741b08d..a72e4c7 100644
 --- a/src/enhancements/hud_widescreen.cpp
 +++ b/src/enhancements/hud_widescreen.cpp
-@@ -46,7 +46,7 @@ HudSides hud_group(float x){
+@@ -1,6 +1,7 @@
+ #include "enhancements/hud_widescreen.hpp"
+ #include "platform/pc_screen.hpp"
+ #include <cmath>
++#include <atomic>
+ #include <cstring>
+ 
+ namespace outrun::enhancements {
+@@ -45,10 +46,17 @@ HudSides hud_group(float x){
+     if(g_sides!=HudSides::Edges)return g_sides;
      return x<LeftThird?HudSides::Left:x>=RightThird?HudSides::Right:HudSides::Off;
  }
++static std::atomic<float> left_inset{-1.f};
++void set_left_inset(float units){left_inset.store(units);}
  float hud_shift(HudSides mode,float x){
 -    const float side=hud_side();
 +    const float side=std::fmin(hud_side(),480.f*8.f/9.f-320.f); // Keep edge HUD within centered 16:9.
      if(side==0.0f||mode==HudSides::Off)return 0.0f;
-     if(mode==HudSides::Left||(mode==HudSides::Edges&&x<LeftThird))return -side;
+-    if(mode==HudSides::Left||(mode==HudSides::Edges&&x<LeftThird))return -side;
++    if(mode==HudSides::Left||(mode==HudSides::Edges&&x<LeftThird)){
++        const float inset=left_inset.load();
++        if(g_full_width&&inset>=0.f&&hud_side()>107.f)
++            return -std::fmax(0.f,hud_side()-inset);
++        return -side;
++    }
      if(mode==HudSides::Right||(mode==HudSides::Edges&&x>=RightThird))return side;
+     return 0.0f;
+ }
 diff --git a/src/enhancements/video.cpp b/src/enhancements/video.cpp
 index d2d062b..7f5e265 100644
 --- a/src/enhancements/video.cpp
@@ -764,6 +890,47 @@ index 90708e5..f0c0f57 100644
  
  // The resolution of a height in an aspect: 4:3 or 16:9 width (even).
  Resolution resolution_at(std::uint32_t height,bool widescreen);
+diff --git a/src/platform/sprite_2d_runtime.cpp b/src/platform/sprite_2d_runtime.cpp
+index fae0a1d..da3f937 100644
+--- a/src/platform/sprite_2d_runtime.cpp
++++ b/src/platform/sprite_2d_runtime.cpp
+@@ -1,3 +1,4 @@
++#include <chrono>
+ #include "platform/pc_scene_services.hpp"
+ #include "platform/pc_typed_2d.hpp"
+ #include "platform/pc_render_texture_state.hpp"
+@@ -358,8 +359,12 @@ void prefetch_race_end_banks(NativeRuntimeContext& c,NativeSprite2d& o){
+             for(const auto& path:paths)
+                 if(!path.empty()&&!retail_asset_cached(*store,path,true))o.prefetch_reads.push_back(retail_asset_guest_path_async(*store,path,true));
+         };
+-        for(const auto bank:RaceBanks)queue_reads(bank);
++        // The versus loading screen comes before race HUD and result art.
+         for(const auto bank:LoadingBanks)queue_reads(bank);
++        for(const auto* path:{"\\common\\lens_flare_offset.bin","\\media\\lens_flare_offset.bin"})
++            if(!retail_asset_cached(*store,path,false))
++                o.prefetch_reads.push_back(retail_asset_guest_path_async(*store,path,false));
++        for(const auto bank:RaceBanks)queue_reads(bank);
+     }
+     // R100: the car meter of the car select's car (the race HUD's 4B8F30: 5C6C00[model] >> 16, model the car +11), read
+     // from the menus on as the others (each car shown keeps its own; the race takes the one of its car)
+@@ -681,8 +686,15 @@ bool native_sprite2d_leaf(NativeRuntimeContext& c,PcSceneRenderer& r,std::uint32
+     // pack, their textures made on the game thread were the slow race frames, PS5 11-06). Not CLAR_RANK
+     // (0x3F): installed early it changed the race's picture from stage 2 on (the optimisation thread's
+     // checks: 107 of 151 captures; the 11 others, together, 151 of 151); it stays a first use.
+-    if(c.mode_state.current==13u)
+-        for(const auto bank:{0x2bu,0x32u,0x33u,0x34u,0x43u,0x2du,0x3du,0x3eu,0x40u,0x41u,0x42u})ensure_bank(c,o,fc.device,bank);
++    if(c.mode_state.current==13u){
++        const bool spread=!retail_asset_background_synchronous();
++        const auto start=std::chrono::steady_clock::now();
++        for(const auto bank:{0x2bu,0x32u,0x33u,0x34u,0x43u,0x2du,0x3du,0x3eu,0x40u,0x41u,0x42u}){
++            if(o.bank_status.count(bank))continue;
++            ensure_bank(c,o,fc.device,bank);
++            if(spread&&std::chrono::steady_clock::now()-start>=std::chrono::milliseconds(2))break;
++        }
++    }
+     const auto before=o.state.draws;
+     PcSceneSprite* sprite=nullptr;
+ #if !OR2_NATIVE_SCENE_SERVICES
 diff --git a/src/runtime/game_host.cpp b/src/runtime/game_host.cpp
 index ddc8f41..696c068 100644
 --- a/src/runtime/game_host.cpp
