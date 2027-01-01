@@ -1,6 +1,6 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..2adc5f9
+index 0000000..3ac931a
 --- /dev/null
 +++ b/ios/Info.plist.in
 @@ -0,0 +1,26 @@
@@ -12,8 +12,8 @@ index 0000000..2adc5f9
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.5</string>
-+<key>CFBundleVersion</key><string>6</string>
++<key>CFBundleShortVersionString</key><string>0.6</string>
++<key>CFBundleVersion</key><string>7</string>
 +<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
@@ -109,7 +109,7 @@ index 0000000..e83a3c9
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..85e0a0d
+index 0000000..d27ffc9
 --- /dev/null
 +++ b/ios/paths.mm
 @@ -0,0 +1,99 @@
@@ -134,7 +134,7 @@ index 0000000..85e0a0d
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
-+            std::fprintf(stdout,"[ios] build 6\n");
++            std::fprintf(stdout,"[ios] build 7\n");
 +            setenv("OR2_HOST_ASYNC_MUSIC","1",1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
@@ -164,7 +164,7 @@ index 0000000..85e0a0d
 +                paths.saves=support.path.fileSystemRepresentation;
 +                const auto docs=documents();
 +                const bool nested=docs.find("/Documents/Data/Application/")!=std::string::npos;
-+                std::fprintf(stderr,"[ios] build=6 nested_container=%d saves_in_home=%d writable=%d\n",
++                std::fprintf(stderr,"[ios] build=7 nested_container=%d saves_in_home=%d writable=%d\n",
 +                    int(nested),int([support.path hasPrefix:NSHomeDirectory()]),int([manager isWritableFileAtPath:support.path]));
 +                return true;
 +            }
@@ -290,30 +290,64 @@ index 9c15595..a418c25 100644
          consoleInit(nullptr);console_live=true;std::printf("OutRunMac r001 renderer initialization failed.\n\n%s\n\nPress Options to exit.\n",error.c_str());write_failure_log(5u,"renderer",error.c_str());consoleUpdate(nullptr);
          if(!report_device_failure(error))wait_for_plus(pad);
 diff --git a/mac/source/metal_d3d9.hpp b/mac/source/metal_d3d9.hpp
-index 675722d..594119d 100644
+index 675722d..9c7e3ef 100644
 --- a/mac/source/metal_d3d9.hpp
 +++ b/mac/source/metal_d3d9.hpp
-@@ -20,6 +20,7 @@ public:
+@@ -18,8 +18,10 @@ public:
+     void unlock_rect(std::uint32_t) override;
+     void release(std::uint32_t) override;
      std::uint8_t* lock(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t) override;
-     void begin_frame();
+-    void begin_frame();
++    void begin_frame(bool clears_colour);
++    void log_ios_gpu();
      void end_frame();
 +    void wait_scene();
      // Occlusion queries (the sun glare, 4114E0) counted by the GPU: the samples of the draws
      // between BEGIN and END, ready once their command buffer has completed (S_FALSE before, as D3D9).
      double occlusion_sample_density()override;
 diff --git a/mac/source/metal_d3d9.mm b/mac/source/metal_d3d9.mm
-index cd1d948..ed4439d 100644
+index cd1d948..b1eeb9f 100644
 --- a/mac/source/metal_d3d9.mm
 +++ b/mac/source/metal_d3d9.mm
-@@ -8,6 +8,7 @@
+@@ -8,7 +8,9 @@
  #import <Metal/Metal.h>
  #import <QuartzCore/CAMetalLayer.h>
  #import <MetalFX/MetalFX.h>
 +#include <TargetConditionals.h>
  #include <algorithm>
++#include <chrono>
  #include <cstdio>
  #include <cstring>
-@@ -120,9 +121,16 @@ struct MetalD3D9Device::Impl {
+ #include <cstdlib>
+@@ -67,10 +69,14 @@ struct MetalD3D9Device::Impl {
+     struct GpuQuery {int slot{-1};bool pending{};std::uint64_t samples{};std::uint32_t result{};};
+     std::map<std::uint32_t,GpuQuery> queries;   // by D3D9 query handle
+     std::uint32_t active_query{};
+-    // The visibility slot of the next draw: the active query's (one per command buffer), else its own.
++    // Only actual D3D queries need GPU sample counts. Reset their slots
++    // before submitting this command, while the CPU owns the shared buffer.
++    bool counting{};
++    unsigned uploads{},skipped_copies{},query_slots{},waits{};
++    double wait_ms{};
+     unsigned draw_slot(){
+         require(samples<65536,"Metal visibility query capacity exceeded");
+-        if(!active_query)return samples++;
++        require(active_query!=0,"Missing Metal query");
+         auto& q=queries[active_query];if(q.slot<0)q.slot=int(samples++);return unsigned(q.slot);
+     }
+     id<MTLSamplerState> scale_point;
+@@ -106,8 +112,8 @@ struct MetalD3D9Device::Impl {
+         }
+         if(h<owner.buffer_dirty_.size())owner.buffer_dirty_[h]=false;return b;
+     }
+-    void finish_encoder(){if(encoder){[encoder endEncoding];encoder=nil;}}
+-    void start(){if(!command){command=[queue commandBuffer];require(command!=nil,"Cannot allocate Metal command buffer");samples=0;std::memset(visibility.contents,0,visibility.length);vertex_offset=0;vertex_buffer_index=0;}}
++    void finish_encoder(){if(encoder){[encoder endEncoding];encoder=nil;counting=false;}}
++    void start(){if(!command){command=[queue commandBuffer];require(command!=nil,"Cannot allocate Metal command buffer");samples=0;vertex_offset=0;vertex_buffer_index=0;}}
+     id<MTLBuffer> upload_vertices(const void* source,NSUInteger bytes,NSUInteger& offset){
+         const NSUInteger padded=(bytes+255)&~NSUInteger(255);
+         if(vertex_buffer_index<vertex_buffers.size()&&vertex_offset+padded>vertex_buffers[vertex_buffer_index].length){++vertex_buffer_index;vertex_offset=0;}
+@@ -120,9 +126,23 @@ struct MetalD3D9Device::Impl {
          auto b=vertex_buffers[vertex_buffer_index];offset=vertex_offset;
          std::memcpy(static_cast<char*>(b.contents)+offset,source,bytes);vertex_offset+=padded;return b;
      }
@@ -321,6 +355,8 @@ index cd1d948..ed4439d 100644
 +    void submit(){
 +        if(submitted||!command)return;
 +        finish_encoder();
++        if(samples)std::memset(visibility.contents,0,samples*sizeof(std::uint64_t));
++        query_slots+=samples;
 +        [command commit];submitted=true;
 +    }
      void finish(){
@@ -328,11 +364,51 @@ index cd1d948..ed4439d 100644
 -        [command commit];[command waitUntilCompleted];
 +        if(!command)return;
 +        submit();
-+        [command waitUntilCompleted];submitted=false;
++        if(command.status!=MTLCommandBufferStatusCompleted){
++            const auto t=std::chrono::steady_clock::now();
++            [command waitUntilCompleted];++waits;
++            wait_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
++        }
++        submitted=false;
          if(command.status!=MTLCommandBufferStatusCompleted)metal_error(command.error,"D3D9 Metal command");
          const auto* values=static_cast<const std::uint64_t*>(visibility.contents);
          for(unsigned i=0;i<samples;++i)owner.pixels_shaded+=values[i];
-@@ -458,10 +466,13 @@ void MetalD3D9Device::finish_scene(){
+@@ -397,7 +417,21 @@ std::uint32_t MetalD3D9Device::query_get_data(std::uint32_t handle,std::uint32_t
+     samples=it->second.result;return 0u;
+ }
+ MetalD3D9Device::~MetalD3D9Device(){try{metal_->finish();}catch(const std::exception& e){std::fprintf(stderr,"Metal shutdown: %s\n",e.what());}}
+-void MetalD3D9Device::begin_frame(){
++void MetalD3D9Device::log_ios_gpu(){
++    auto& m=*metal_;
++    const char* state="unknown";
++    switch([NSProcessInfo processInfo].thermalState){
++        case NSProcessInfoThermalStateNominal:state="nominal";break;
++        case NSProcessInfoThermalStateFair:state="fair";break;
++        case NSProcessInfoThermalStateSerious:state="serious";break;
++        case NSProcessInfoThermalStateCritical:state="critical";break;
++        default:break;
++    }
++    std::fprintf(stderr,"[metal] thermal=%s waits=%u wait_total_ms=%.2f copies_skipped=%u staged_uploads=%u query_slots=%u\n",
++        state,m.waits,m.wait_ms,m.skipped_copies,m.uploads,m.query_slots);
++    m.waits=m.skipped_copies=m.uploads=m.query_slots=0;m.wait_ms=0;
++}
++void MetalD3D9Device::begin_frame(bool clears_colour){
+     metal_->finish();metal_->gpu_ns=0;scene_finished_=false;layer_2d_=false;
+     metalfx_live_=metalfx_ratio_>1.f&&!count_only;
+     msaa_live_=msaa_>1&&!count_only&&!metalfx_live_;
+@@ -415,6 +449,11 @@ void MetalD3D9Device::begin_frame(){
+             m.back_spare=[m.device newTextureWithDescriptor:td];require(m.back_spare!=nil,"Cannot allocate the second Metal back buffer");
+         }
+         std::swap(m.back,m.back_spare);
++        // The scene starts with CLEAR_TARGET. Preserve prior pixels on
++        // partial frames, external targets, and separate resolve paths.
++        if(clears_colour&&colour_target_==BackBuffer&&!msaa_live_&&!metalfx_live_){
++            ++m.skipped_copies;return;
++        }
+         auto blit=[m.command blitCommandEncoder];require(blit!=nil,"Cannot encode the back buffer copy");
+         [blit copyFromTexture:m.back_spare toTexture:m.back];[blit endEncoding];
+     }
+@@ -458,10 +497,13 @@ void MetalD3D9Device::finish_scene(){
          ++fxaa_passes;
      }
  }
@@ -348,7 +424,7 @@ index cd1d948..ed4439d 100644
  }
  namespace {
  const char* const PresentSource=R"(#include <metal_stdlib>
-@@ -481,7 +492,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
+@@ -481,7 +523,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
      @autoreleasepool {
          presenter_={};
          // Throughput measurements (OR2_MAC_UNPACED): presents are not tied to the screen refresh.
@@ -358,7 +434,7 @@ index cd1d948..ed4439d 100644
          if(!presenter.layer||!presenter.encoder||std::getenv("OR2_MAC_READBACK_PRESENT"))return false;
          auto* layer=(__bridge CAMetalLayer*)presenter.layer;
          auto& m=*metal_;
-@@ -503,6 +516,8 @@ void MetalD3D9Device::present_to(float x,float y,float width,float height){
+@@ -503,6 +547,8 @@ void MetalD3D9Device::present_to(float x,float y,float width,float height){
          // so the scene lands between them and the 2D layer queued afterwards.
          auto e=(__bridge id<MTLRenderCommandEncoder>)presenter_.encoder(presenter_.user);
          require(e!=nil,"SDL Metal pass unavailable");
@@ -367,6 +443,62 @@ index cd1d948..ed4439d 100644
          const auto size=((__bridge CAMetalLayer*)presenter_.layer).drawableSize;
          const int w=int(size.width),h=int(size.height);
          [e setRenderPipelineState:m.present];
+@@ -542,14 +588,37 @@ std::uint8_t* MetalD3D9Device::lock(std::uint32_t h,std::uint32_t offset,std::ui
+     if(p){if(buffer_dirty_.size()<=h)buffer_dirty_.resize(h+1);buffer_dirty_[h]=true;}return p;
+ }
+ void MetalD3D9Device::unlock_rect(std::uint32_t h){
+-    metal_->finish();PcSoftD3D9Device::unlock_rect(h);auto* s=object(h);if(!s||!s->parent)return;
++    PcSoftD3D9Device::unlock_rect(h);auto* s=object(h);if(!s||!s->parent)return;
+     auto found=metal_->textures.find(s->parent);if(found==metal_->textures.end())return;
+     const auto* parent=object(s->parent);const auto& data=parent->rgba[s->face][s->level];
++    // Queue texture updates between draws instead of draining the GPU
++    // for each write. Metal retains the staging allocation until completion.
++    auto& m=*metal_;
++    const NSUInteger row=NSUInteger(s->width)*4;
++    if(m.command&&!m.submitted&&row&&s->height&&data.size()==row*s->height){
++        const NSUInteger pitch=(row+255u)&~NSUInteger(255);
++        auto staging=[m.device newBufferWithLength:pitch*s->height options:MTLResourceStorageModeShared];
++        if(staging){
++            for(unsigned y=0;y<s->height;++y)
++                std::memcpy(static_cast<char*>(staging.contents)+y*pitch,data.data()+y*row,row);
++            m.finish_encoder();
++            auto blit=[m.command blitCommandEncoder];
++            if(blit){
++                [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:pitch*s->height
++                    sourceSize:MTLSizeMake(s->width,s->height,1) toTexture:found->second destinationSlice:s->face
++                    destinationLevel:s->level destinationOrigin:MTLOriginMake(0,0,0)];
++                [blit endEncoding];++m.uploads;return;
++            }
++        }
++    }
++    m.finish();
+     [found->second replaceRegion:MTLRegionMake2D(0,0,s->width,s->height) mipmapLevel:s->level slice:s->face withBytes:data.data() bytesPerRow:std::size_t(s->width)*4 bytesPerImage:data.size()];
+ }
+ void MetalD3D9Device::clear(std::uint32_t flags,std::uint32_t c,float z,std::uint32_t s){
+     if(count_only)return;auto& m=*metal_;m.finish_encoder();m.start();
+-    auto e=[m.command renderCommandEncoderWithDescriptor:m.pass(flags,c,z,s)];require(e!=nil,"Cannot encode Metal clear");[e endEncoding];
++    // Keep the cleared attachments on tile until a target change or fence.
++    m.encoder=[m.command renderCommandEncoderWithDescriptor:m.pass(flags,c,z,s)];
++    require(m.encoder!=nil,"Cannot encode Metal clear");
+ }
+ void MetalD3D9Device::raster(const Vertex* v,unsigned n){
+     if(n<3)return;
+@@ -783,8 +852,13 @@ void MetalD3D9Device::flush(){
+             [e setVertexBuffer:vertex_buffer offset:vertex_offset atIndex:0];
+         }
+         [e setFragmentBytes:&u length:sizeof u atIndex:0];
+-        require(m.samples<65536,"Metal visibility query capacity exceeded");
+-        [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:std::size_t(m.draw_slot())*8];
++        if(m.active_query){
++            [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:std::size_t(m.draw_slot())*8];
++            m.counting=true;
++        }else if(m.counting){
++            [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
++            m.counting=false;
++        }
+         if(native_vertices_)[e drawIndexedPrimitives:native_type_==5?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle indexCount:native_count_ indexType:MTLIndexTypeUInt16 indexBuffer:m.buffer(indices) indexBufferOffset:std::size_t(native_start_)*2 instanceCount:1 baseVertex:native_base_ baseInstance:0];
+         else [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:batch_.size()];batch_.clear();batch_rhw_=false;
+     }
 diff --git a/mac/source/platform_api.cpp b/mac/source/platform_api.cpp
 index 5df9e6a..025746e 100644
 --- a/mac/source/platform_api.cpp
@@ -537,7 +669,7 @@ index 5df9e6a..025746e 100644
  u64 padGetButtons(const PadState* p){return p->sample.buttons;}u64 padGetButtonsDown(const PadState* p){return p->down;}u64 padGetButtonsUp(const PadState* p){return p->up;}
  HidAnalogStickState padGetStickPos(const PadState* p,unsigned stick){const int x=stick?p->sample.right_x:p->sample.left_x,y=stick?p->sample.right_y:p->sample.left_y;return {(x-128)*256,-(y-128)*256};}
 diff --git a/mac/source/renderer.cpp b/mac/source/renderer.cpp
-index 18fb35f..5151e8c 100644
+index 18fb35f..b4768c1 100644
 --- a/mac/source/renderer.cpp
 +++ b/mac/source/renderer.cpp
 @@ -304,6 +304,9 @@ struct RendererImpl {
@@ -558,8 +690,17 @@ index 18fb35f..5151e8c 100644
      g_widescreen=widescreen;r->video_width=width;r->video_height=height;r->video_msaa=msaa;r->video_fxaa=fxaa;r->video_pending=true;
  }
  bool mac_renderer_metalfx_available(const MacRenderer& renderer){
+@@ -440,7 +444,7 @@ MacRendererStats mac_renderer_stats(const MacRenderer& renderer){const auto* imp
+ void mac_renderer_shutdown(MacRenderer& renderer){
+     auto* r=static_cast<RendererImpl*>(renderer.impl);
+     if(r)r->relay.reset();   // drains: the replayed calls before the device's statistics and destruction
+-    if(r&&r->device)std::fprintf(stdout,"macOS raster: presented=%u total_us=%llu peak_us=%llu pixels=%llu live_objects=%zu errors=%zu\n",
++    if(r&&r->device)std::fprintf(stdout,"macOS raster: presented=%u total_us=%llu peak_us=%llu query_samples=%llu live_objects=%zu errors=%zu\n",
+         r->raster_frames,(unsigned long long)r->raster_us,(unsigned long long)r->raster_peak_us,
+         (unsigned long long)r->device->pixels_shaded,r->device->live_objects(),r->device->errors.size());
+     delete r;renderer.impl=nullptr;
 diff --git a/mac/source/renderer_present.inc b/mac/source/renderer_present.inc
-index db2cf85..abf47b1 100644
+index db2cf85..bc5fcc7 100644
 --- a/mac/source/renderer_present.inc
 +++ b/mac/source/renderer_present.inc
 @@ -12,7 +12,8 @@ enhancements::FrameLayout frame_shape(RendererImpl& r){
@@ -572,6 +713,15 @@ index db2cf85..abf47b1 100644
  #ifdef OR2_MAC_HOST
          if(const char* n=std::getenv("OR2_MAC_RENDER_EVERY")){
              const auto every=std::max(1ul,std::strtoul(n,nullptr,10));rasterize=r.stats.frames%every==0u;
+@@ -28,7 +29,7 @@ bool present_frame(RendererImpl& r){
+         if(r.video_pending){r.video_pending=false;r.device->resize_back_buffer(r.video_width,r.video_height);}
+         r.device->set_ui_rect(g_widescreen,enhancements::hud_full_width());r.device->set_fxaa(r.video_fxaa);r.device->set_msaa(r.video_msaa);r.device->set_metalfx(r.video_metalfx);
+         if(r.relay)r.relay->drain();   // the calls the game made since the last frame
+-        r.device->begin_frame();
++        r.device->begin_frame(!r.start_loading_visible&&bool(r.scene));
+         if(!r.start_loading_visible&&r.scene){
+             ProfileScope record(profile_key(ProfileRenderer,0,ProfPcRecord));
+             if(r.relay){
 @@ -43,10 +44,12 @@ bool present_frame(RendererImpl& r){
              if(!r.device->errors.empty())throw std::runtime_error(r.device->errors.back());
          }
@@ -588,7 +738,7 @@ index db2cf85..abf47b1 100644
          auto& display=*r.display;display.clear();
          if(r.start_loading_visible){
              const auto index=r.loading_scene_index+r.loading_scene_offset;
-@@ -84,13 +87,41 @@ bool present_frame(RendererImpl& r){
+@@ -84,13 +87,42 @@ bool present_frame(RendererImpl& r){
                          const auto& t=r.frontend.textures[slot];display.quad(make_animated_frontend_quad(r.frontend,d,0u),display.texels(&t,t.format,t.width,t.height,t.bytes),t.width,t.height);}}
              }
          }
@@ -623,6 +773,7 @@ index db2cf85..abf47b1 100644
 +            if(ms>1500.0/rate)++r.late;
 +            const double seconds=std::chrono::duration<double>(swap-r.sample_start).count();
 +            if(seconds>=5.0){
++                r.device->log_ios_gpu();
 +                std::fprintf(stderr,"[perf] target=%u buffer=%ux%u fps=%.2f mean_ms=%.2f max_ms=%.2f gpu_ms=%.2f late=%u/%u\n",
 +                  rate,w,h,r.sample_count/seconds,seconds*1000/r.sample_count,r.worst_ms,r.gpu_sum/r.sample_count,r.late,r.sample_count);
 +                r.sample_start=swap;r.sample_count=r.late=0;r.gpu_sum=r.worst_ms=0;
