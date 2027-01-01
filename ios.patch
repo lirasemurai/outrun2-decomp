@@ -1,6 +1,6 @@
 diff --git a/ios/Info.plist.in b/ios/Info.plist.in
 new file mode 100644
-index 0000000..d8da43b
+index 0000000..460dad0
 --- /dev/null
 +++ b/ios/Info.plist.in
 @@ -0,0 +1,26 @@
@@ -12,8 +12,8 @@ index 0000000..d8da43b
 +<key>CFBundleName</key><string>OutRun</string>
 +<key>CFBundleDisplayName</key><string>OutRun</string>
 +<key>CFBundlePackageType</key><string>APPL</string>
-+<key>CFBundleShortVersionString</key><string>0.7</string>
-+<key>CFBundleVersion</key><string>8</string>
++<key>CFBundleShortVersionString</key><string>0.8</string>
++<key>CFBundleVersion</key><string>9</string>
 +<key>UIApplicationSupportsIndirectInputEvents</key><true/>
 +<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 +<key>MinimumOSVersion</key><string>16.0</string>
@@ -109,7 +109,7 @@ index 0000000..e83a3c9
 +set_target_properties(OutRunIOS PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/ios/Info.plist.in")
 diff --git a/ios/paths.mm b/ios/paths.mm
 new file mode 100644
-index 0000000..9360e74
+index 0000000..8ca0617
 --- /dev/null
 +++ b/ios/paths.mm
 @@ -0,0 +1,99 @@
@@ -134,7 +134,7 @@ index 0000000..9360e74
 +        static bool logged=false;
 +        if(!logged){
 +            logged=true;
-+            std::fprintf(stdout,"[ios] build 8\n");
++            std::fprintf(stdout,"[ios] build 9\n");
 +            setenv("OR2_HOST_ASYNC_MUSIC","1",1);
 +            if(std::freopen((root+"/ios-output.log").c_str(),"w",stderr))std::setvbuf(stderr,nullptr,_IONBF,0);
 +            (void)std::freopen((root+"/ios-stdout.log").c_str(),"w",stdout);
@@ -164,7 +164,7 @@ index 0000000..9360e74
 +                paths.saves=support.path.fileSystemRepresentation;
 +                const auto docs=documents();
 +                const bool nested=docs.find("/Documents/Data/Application/")!=std::string::npos;
-+                std::fprintf(stderr,"[ios] build=8 nested_container=%d saves_in_home=%d writable=%d\n",
++                std::fprintf(stderr,"[ios] build=9 nested_container=%d saves_in_home=%d writable=%d\n",
 +                    int(nested),int([support.path hasPrefix:NSHomeDirectory()]),int([manager isWritableFileAtPath:support.path]));
 +                return true;
 +            }
@@ -307,7 +307,7 @@ index 675722d..b892940 100644
      // between BEGIN and END, ready once their command buffer has completed (S_FALSE before, as D3D9).
      double occlusion_sample_density()override;
 diff --git a/mac/source/metal_d3d9.mm b/mac/source/metal_d3d9.mm
-index cd1d948..daa3140 100644
+index cd1d948..3d9506d 100644
 --- a/mac/source/metal_d3d9.mm
 +++ b/mac/source/metal_d3d9.mm
 @@ -8,7 +8,9 @@
@@ -337,18 +337,26 @@ index cd1d948..daa3140 100644
          auto& q=queries[active_query];if(q.slot<0)q.slot=int(samples++);return unsigned(q.slot);
      }
      id<MTLSamplerState> scale_point;
-@@ -106,8 +112,8 @@ struct MetalD3D9Device::Impl {
+@@ -106,8 +112,16 @@ struct MetalD3D9Device::Impl {
          }
          if(h<owner.buffer_dirty_.size())owner.buffer_dirty_[h]=false;return b;
      }
 -    void finish_encoder(){if(encoder){[encoder endEncoding];encoder=nil;}}
 -    void start(){if(!command){command=[queue commandBuffer];require(command!=nil,"Cannot allocate Metal command buffer");samples=0;std::memset(visibility.contents,0,visibility.length);vertex_offset=0;vertex_buffer_index=0;}}
-+    void finish_encoder(){if(encoder){[encoder endEncoding];encoder=nil;counting=false;}}
++    // State belongs to one render encoder, including passes opened by clear().
++    id<MTLRenderPipelineState> bound_pipeline=nil;
++    id<MTLDepthStencilState> bound_depth=nil;
++    unsigned bound_stencil=256, skipped_binds=0, split_threshold=128;
++    void finish_encoder(){
++        if(!encoder)return;
++        [encoder endEncoding];encoder=nil;counting=false;
++        bound_pipeline=nil;bound_depth=nil;bound_stencil=256;
++    }
 +    void start(){if(!command){command=[queue commandBuffer];require(command!=nil,"Cannot allocate Metal command buffer");samples=0;encoded_draws=0;vertex_offset=0;vertex_buffer_index=0;}}
      id<MTLBuffer> upload_vertices(const void* source,NSUInteger bytes,NSUInteger& offset){
          const NSUInteger padded=(bytes+255)&~NSUInteger(255);
          if(vertex_buffer_index<vertex_buffers.size()&&vertex_offset+padded>vertex_buffers[vertex_buffer_index].length){++vertex_buffer_index;vertex_offset=0;}
-@@ -120,16 +126,52 @@ struct MetalD3D9Device::Impl {
+@@ -120,16 +134,52 @@ struct MetalD3D9Device::Impl {
          auto b=vertex_buffers[vertex_buffer_index];offset=vertex_offset;
          std::memcpy(static_cast<char*>(b.contents)+offset,source,bytes);vertex_offset+=padded;return b;
      }
@@ -358,7 +366,7 @@ index cd1d948..daa3140 100644
 +    unsigned encoded_draws{},splits{};
 +    bool submitted=false;
 +    void pipeline_pass(){
-+        if(!command||submitted||early||active_query||encoded_draws<128||!owner.direct_present())return;
++        if(!command||submitted||early||active_query||encoded_draws<split_threshold||!owner.direct_present())return;
 +        auto next=[queue commandBuffer];
 +        if(!next)return;
 +        finish_encoder();
@@ -403,7 +411,7 @@ index cd1d948..daa3140 100644
          const double elapsed=command.GPUEndTime-command.GPUStartTime;
          if(elapsed>0)gpu_ns+=std::uint64_t(elapsed*1e9);
          command=nil;samples=0;
-@@ -305,6 +347,7 @@ MetalD3D9Device::MetalD3D9Device(unsigned w,unsigned h,unsigned scale):PcSoftD3D
+@@ -305,6 +355,7 @@ MetalD3D9Device::MetalD3D9Device(unsigned w,unsigned h,unsigned scale):PcSoftD3D
          [m.dummy2d replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:black bytesPerRow:4];
          for(unsigned face=0;face<6;++face)[m.dummycube replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 slice:face withBytes:black bytesPerRow:4 bytesPerImage:4];
          m.visibility=[m.device newBufferWithLength:65536*8 options:MTLResourceStorageModeShared];require(m.visibility!=nil,"Cannot allocate Metal visibility results");
@@ -411,7 +419,7 @@ index cd1d948..daa3140 100644
          const float defaults[]{0,0,0,1};m.default_vertex=[m.device newBufferWithBytes:defaults length:sizeof defaults options:MTLResourceStorageModeShared];require(m.default_vertex!=nil,"Cannot allocate default vertex attributes");
          id<MTLLibrary> fxaa=[m.device newLibraryWithSource:[NSString stringWithUTF8String:FxaaSource] options:options error:&error];
          if(!fxaa)metal_error(error,"FXAA shader compilation");
-@@ -397,7 +440,23 @@ std::uint32_t MetalD3D9Device::query_get_data(std::uint32_t handle,std::uint32_t
+@@ -397,12 +448,37 @@ std::uint32_t MetalD3D9Device::query_get_data(std::uint32_t handle,std::uint32_t
      samples=it->second.result;return 0u;
  }
  MetalD3D9Device::~MetalD3D9Device(){try{metal_->finish();}catch(const std::exception& e){std::fprintf(stderr,"Metal shutdown: %s\n",e.what());}}
@@ -429,6 +437,8 @@ index cd1d948..daa3140 100644
 +    }
 +    std::fprintf(stderr,"[metal] thermal=%s waits=%u wait_total_ms=%.2f copies_skipped=%u staged_uploads=%u query_slots=%u early_submits=%u\n",
 +        state,m.waits,m.wait_ms,m.skipped_copies,m.uploads,m.query_slots,m.splits);
++    std::fprintf(stderr,"[pipeline] threshold=%u skipped_binds=%u\n",m.split_threshold,m.skipped_binds);
++    m.skipped_binds=0;
 +    m.splits=0;
 +    m.waits=m.skipped_copies=m.uploads=m.query_slots=0;m.wait_ms=0;
 +}
@@ -436,7 +446,19 @@ index cd1d948..daa3140 100644
      metal_->finish();metal_->gpu_ns=0;scene_finished_=false;layer_2d_=false;
      metalfx_live_=metalfx_ratio_>1.f&&!count_only;
      msaa_live_=msaa_>1&&!count_only&&!metalfx_live_;
-@@ -415,6 +474,11 @@ void MetalD3D9Device::begin_frame(){
+     if(msaa_live_)@autoreleasepool {metal_->ensure_msaa(msaa_);}
+     if(metalfx_live_)@autoreleasepool {metal_->ensure_metalfx(metalfx_ratio_);}
++    // Aim for the first pass boundary after about a quarter of recent draws.
++    // Smooth frame-to-frame changes and keep the original upper bound.
++    if(!count_only&&direct_present()&&metal_->encoded_draws){
++        auto& m=*metal_;
++        const unsigned target=std::clamp(m.encoded_draws/4,32u,128u);
++        m.split_threshold=(3*m.split_threshold+target+2)/4;
++    }
+     if(!count_only)metal_->start();
+     if(direct_present()&&!count_only)@autoreleasepool {
+         // The presented back buffer may still be read by SDL's pass: draw this
+@@ -415,6 +491,11 @@ void MetalD3D9Device::begin_frame(){
              m.back_spare=[m.device newTextureWithDescriptor:td];require(m.back_spare!=nil,"Cannot allocate the second Metal back buffer");
          }
          std::swap(m.back,m.back_spare);
@@ -448,7 +470,16 @@ index cd1d948..daa3140 100644
          auto blit=[m.command blitCommandEncoder];require(blit!=nil,"Cannot encode the back buffer copy");
          [blit copyFromTexture:m.back_spare toTexture:m.back];[blit endEncoding];
      }
-@@ -458,10 +522,13 @@ void MetalD3D9Device::finish_scene(){
+@@ -441,7 +522,7 @@ void MetalD3D9Device::finish_scene(){
+     if(!fxaa_)return;
+     scene_finished_=true;
+     @autoreleasepool {
+-        auto& m=*metal_;m.finish_encoder();m.start();
++        auto& m=*metal_;m.finish_encoder();m.pipeline_pass();m.start();
+         if(!m.scene_copy){
+             auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:m.back.width height:m.back.height mipmapped:NO];
+             td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageShaderRead;
+@@ -458,10 +539,13 @@ void MetalD3D9Device::finish_scene(){
          ++fxaa_passes;
      }
  }
@@ -464,7 +495,7 @@ index cd1d948..daa3140 100644
  }
  namespace {
  const char* const PresentSource=R"(#include <metal_stdlib>
-@@ -481,7 +548,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
+@@ -481,7 +565,9 @@ bool MetalD3D9Device::bind_presenter(const Presenter& presenter){
      @autoreleasepool {
          presenter_={};
          // Throughput measurements (OR2_MAC_UNPACED): presents are not tied to the screen refresh.
@@ -474,7 +505,7 @@ index cd1d948..daa3140 100644
          if(!presenter.layer||!presenter.encoder||std::getenv("OR2_MAC_READBACK_PRESENT"))return false;
          auto* layer=(__bridge CAMetalLayer*)presenter.layer;
          auto& m=*metal_;
-@@ -503,6 +572,8 @@ void MetalD3D9Device::present_to(float x,float y,float width,float height){
+@@ -503,6 +589,8 @@ void MetalD3D9Device::present_to(float x,float y,float width,float height){
          // so the scene lands between them and the 2D layer queued afterwards.
          auto e=(__bridge id<MTLRenderCommandEncoder>)presenter_.encoder(presenter_.user);
          require(e!=nil,"SDL Metal pass unavailable");
@@ -483,7 +514,7 @@ index cd1d948..daa3140 100644
          const auto size=((__bridge CAMetalLayer*)presenter_.layer).drawableSize;
          const int w=int(size.width),h=int(size.height);
          [e setRenderPipelineState:m.present];
-@@ -526,7 +597,7 @@ bool MetalD3D9Device::metalfx_available()const{return [MTLFXSpatialScalerDescrip
+@@ -526,7 +614,7 @@ bool MetalD3D9Device::metalfx_available()const{return [MTLFXSpatialScalerDescrip
  unsigned MetalD3D9Device::presentation_height()const{return unsigned(metal_->back.height);}
  std::uint64_t MetalD3D9Device::gpu_nanoseconds()const{return metal_->gpu_ns;}
  std::string MetalD3D9Device::device_name()const{return metal_->device.name.UTF8String;}
@@ -492,7 +523,7 @@ index cd1d948..daa3140 100644
  void MetalD3D9Device::set_depth_stencil_surface(std::uint32_t h){metal_->finish_encoder();PcSoftD3D9Device::set_depth_stencil_surface(h);}
  void MetalD3D9Device::release(std::uint32_t h){
      PcSoftD3D9Device::release(h);
-@@ -542,14 +613,37 @@ std::uint8_t* MetalD3D9Device::lock(std::uint32_t h,std::uint32_t offset,std::ui
+@@ -542,14 +630,37 @@ std::uint8_t* MetalD3D9Device::lock(std::uint32_t h,std::uint32_t offset,std::ui
      if(p){if(buffer_dirty_.size()<=h)buffer_dirty_.resize(h+1);buffer_dirty_[h]=true;}return p;
  }
  void MetalD3D9Device::unlock_rect(std::uint32_t h){
@@ -533,7 +564,29 @@ index cd1d948..daa3140 100644
  }
  void MetalD3D9Device::raster(const Vertex* v,unsigned n){
      if(n<3)return;
-@@ -783,8 +877,14 @@ void MetalD3D9Device::flush(){
+@@ -724,7 +835,20 @@ void MetalD3D9Device::flush(){
+         u.fog_colour=colour(render[RS_FOGCOLOR]);u.fog_colour.v[3]=f(render[RS_FOGEND]);
+         u.fog_params={{render[RS_FOGENABLE]?float(render[RS_FOGTABLEMODE]?render[RS_FOGTABLEMODE]:4):0,f(render[RS_FOGSTART]),f(render[RS_FOGDENSITY]),1}};
+         u.alpha_test={{render[RS_ALPHATESTENABLE]?1.f:0.f,float(render[RS_ALPHAREF]&255),float(render[RS_ALPHAFUNC]),0}};
+-        auto e=m.render_encoder();[e setRenderPipelineState:pipeline->second];[e setDepthStencilState:depth_state->second];[e setStencilReferenceValue:render[57]&255];
++        auto e=m.render_encoder();
++        if(m.bound_pipeline!=pipeline->second){
++            m.bound_pipeline=pipeline->second;
++            [e setRenderPipelineState:m.bound_pipeline];
++        }else ++m.skipped_binds;
++        if(m.bound_depth!=depth_state->second){
++            m.bound_depth=depth_state->second;
++            [e setDepthStencilState:m.bound_depth];
++        }else ++m.skipped_binds;
++        const unsigned stencil_ref=render[57]&255;
++        if(m.bound_stencil!=stencil_ref){
++            m.bound_stencil=stencil_ref;
++            [e setStencilReferenceValue:stencil_ref];
++        }else ++m.skipped_binds;
+         {const auto bf=render[193];[e setBlendColorRed:float((bf>>16)&255)/255 green:float((bf>>8)&255)/255 blue:float(bf&255)/255 alpha:float(bf>>24)/255];}
+         [e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:render[RS_CULLMODE]==CULL_NONE?MTLCullModeNone:render[RS_CULLMODE]==CULL_CCW?MTLCullModeBack:MTLCullModeFront];
+         [e setTriangleFillMode:render[RS_FILLMODE]==2?MTLTriangleFillModeLines:MTLTriangleFillModeFill];
+@@ -783,8 +907,14 @@ void MetalD3D9Device::flush(){
              [e setVertexBuffer:vertex_buffer offset:vertex_offset atIndex:0];
          }
          [e setFragmentBytes:&u length:sizeof u atIndex:0];
@@ -1121,7 +1174,7 @@ index 90708e5..f0c0f57 100644
  // The resolution of a height in an aspect: 4:3 or 16:9 width (even).
  Resolution resolution_at(std::uint32_t height,bool widescreen);
 diff --git a/src/platform/sprite_2d_runtime.cpp b/src/platform/sprite_2d_runtime.cpp
-index fae0a1d..da3f937 100644
+index fae0a1d..807a81a 100644
 --- a/src/platform/sprite_2d_runtime.cpp
 +++ b/src/platform/sprite_2d_runtime.cpp
 @@ -1,3 +1,4 @@
@@ -1129,6 +1182,15 @@ index fae0a1d..da3f937 100644
  #include "platform/pc_scene_services.hpp"
  #include "platform/pc_typed_2d.hpp"
  #include "platform/pc_render_texture_state.hpp"
+@@ -324,7 +325,7 @@ PcXstTextureReplace pack_replace(const std::string& path,const std::vector<std::
+         return true;
+     };
+ }
+-constexpr std::uint32_t RaceBanks[]{0x2bu,0x32u,0x33u,0x34u,0x43u,0x2du,0x3du,0x3eu,0x3fu,0x40u,0x41u,0x42u};
++constexpr std::uint32_t RaceBanks[]{0x2bu,0x32u,0x33u,0x34u,0x43u,0x2du,0x3du,0x3eu,0x40u,0x41u,0x42u,0x3fu};   // CLAR_RANK is used last, after loading.
+ // Port (R100): SUMO_LOADING (0x48) and SUMO_VSLOAD (0x49), the loading screen's own banks the game installs as it starts:
+ // read from the menus on too; with RaceBanks (but CLAR_RANK, 0x3F, installed at its first use) their pack replacements
+ // are found ahead (pack_ahead_queue).
 @@ -358,8 +359,12 @@ void prefetch_race_end_banks(NativeRuntimeContext& c,NativeSprite2d& o){
              for(const auto& path:paths)
                  if(!path.empty()&&!retail_asset_cached(*store,path,true))o.prefetch_reads.push_back(retail_asset_guest_path_async(*store,path,true));
@@ -1143,6 +1205,16 @@ index fae0a1d..da3f937 100644
      }
      // R100: the car meter of the car select's car (the race HUD's 4B8F30: 5C6C00[model] >> 16, model the car +11), read
      // from the menus on as the others (each car shown keeps its own; the race takes the one of its car)
+@@ -378,8 +383,8 @@ void prefetch_race_end_banks(NativeRuntimeContext& c,NativeSprite2d& o){
+             if(xst.empty()||g_ahead.count(xst))return;
+             if(const auto* bytes=retail_asset_cached(*store,xst,true))pack_ahead_queue(xst,*bytes,bank,native_race_end(c).language_7d2698);
+         };
+-        for(const auto bank:RaceBanks)ahead(bank);
+         for(const auto bank:LoadingBanks)ahead(bank);
++        for(const auto bank:RaceBanks)ahead(bank);
+         if(const auto bank=meter_bank(c);bank)ahead(bank);   // the car select's car meter
+     }
+     if(!race&&o.prefetch_reads.empty())o.race_end_prefetched=false;   // the next race
 @@ -681,8 +686,15 @@ bool native_sprite2d_leaf(NativeRuntimeContext& c,PcSceneRenderer& r,std::uint32
      // pack, their textures made on the game thread were the slow race frames, PS5 11-06). Not CLAR_RANK
      // (0x3F): installed early it changed the race's picture from stage 2 on (the optimisation thread's
