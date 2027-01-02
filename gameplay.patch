@@ -1,0 +1,322 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 305d50f..1cb5845 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,9 @@
+ cmake_minimum_required(VERSION 3.16)
+ project(OutRunSwitch_r155 LANGUAGES CXX)
++option(OR2_QUIET_IOS "Disable diagnostic scopes and touch tracing" OFF)
++if(OR2_QUIET_IOS AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    add_compile_definitions(OR2_QUIET_IOS=1)
++endif()
+ 
+ # App version in the Mac / iOS / visionOS Info.plists (CFBundleShortVersionString and
+ # CFBundleVersion). The release workflow sets both (the tag's version, the run number).
+diff --git a/ios/source/stall_watch.mm b/ios/source/stall_watch.mm
+index bbc7d65..8d74116 100644
+--- a/ios/source/stall_watch.mm
++++ b/ios/source/stall_watch.mm
+@@ -98,6 +98,9 @@ void observe(){
+ }
+ 
+ void stall_watch_sample(){
++#ifdef OR2_QUIET_IOS
++    return;
++#endif
+     if(!game_thread.load()){
+         game_thread.store(mach_thread_self());
+         Dl_info info{};dladdr(reinterpret_cast<void*>(&stall_watch_sample),&info);
+diff --git a/ios/source/touch_controls.cpp b/ios/source/touch_controls.cpp
+index 6b27cf9..d054ce3 100644
+--- a/ios/source/touch_controls.cpp
++++ b/ios/source/touch_controls.cpp
+@@ -68,6 +68,9 @@ bool trace(){static const bool on=std::getenv("OR2_TRACE")!=nullptr;return on;}
+ // appDataContainer). Each line starts with SDL's milliseconds since launch.
+ }
+ void tlog(const char* fmt,...){
++#ifdef OR2_QUIET_IOS
++    return;
++#endif
+     char line[512];
+     va_list a;va_start(a,fmt);std::vsnprintf(line,sizeof line,fmt,a);va_end(a);
+     if(trace())std::fputs(line,stderr);
+diff --git a/mac/source/renderer_present.inc b/mac/source/renderer_present.inc
+index 157da52..d9bc53b 100644
+--- a/mac/source/renderer_present.inc
++++ b/mac/source/renderer_present.inc
+@@ -58,7 +58,9 @@ bool present_frame(RendererImpl& r){
+ #endif
+          }}
+         if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
++#ifndef OR2_QUIET_IOS
+         if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
++#endif
+         r.device->count_only=false;
+         if(!rasterize)return true;
+         auto& display=*r.display;display.clear();
+diff --git a/src/platform/bulk_tr.cpp b/src/platform/bulk_tr.cpp
+index e8cf8b2..2627e1d 100644
+--- a/src/platform/bulk_tr.cpp
++++ b/src/platform/bulk_tr.cpp
+@@ -89546,15 +89546,15 @@ L_4fc719:
+     {st32(c,u32(esi+0x150u),ebx);}  // 4fc71f mov    DWORD PTR [esi+0x150],ebx
+     {eax=ld32(c,u32(esi+edx*4u+0x100u));}  // 4fc725 mov    eax,DWORD PTR [esi+edx*4+0x100]
+     {{const u32 r=imul2<32>(f,eax,0x74u);eax=r;}}  // 4fc72c imul   eax,eax,0x74
+-    {st32(c,u32(eax+esi*1u+0x3a20u),ebx);}  // 4fc72f mov    DWORD PTR [eax+esi*1+0x3a20],ebx
++    if(ld32(c,u32(esi+0x170u))>=ld32(c,u32(esi+0x16cu))){st32(c,u32(eax+esi*1u+0x3a20u),ebx);}  // 4fc72f mov    DWORD PTR [eax+esi*1+0x3a20],ebx
+     {ecx=ld32(c,u32(esi+0x170u));}  // 4fc736 mov    ecx,DWORD PTR [esi+0x170]
+     {edx=ld32(c,u32(esi+ecx*4u+0x100u));}  // 4fc73c mov    edx,DWORD PTR [esi+ecx*4+0x100]
+     {{const u32 r=imul2<32>(f,edx,0x74u);edx=r;}}  // 4fc743 imul   edx,edx,0x74
+-    {st32(c,u32(edx+esi*1u+0x3a24u),ebx);}  // 4fc746 mov    DWORD PTR [edx+esi*1+0x3a24],ebx
++    if(ld32(c,u32(esi+0x170u))>=ld32(c,u32(esi+0x16cu))){st32(c,u32(edx+esi*1u+0x3a24u),ebx);}  // 4fc746 mov    DWORD PTR [edx+esi*1+0x3a24],ebx
+     {eax=ld32(c,u32(esi+0x170u));}  // 4fc74d mov    eax,DWORD PTR [esi+0x170]
+     {ecx=ld32(c,u32(esi+eax*4u+0x100u));}  // 4fc753 mov    ecx,DWORD PTR [esi+eax*4+0x100]
+     {{const u32 r=imul2<32>(f,ecx,0x74u);ecx=r;}}  // 4fc75a imul   ecx,ecx,0x74
+-    {st32(c,u32(ecx+esi*1u+0x3a80u),ebx);}  // 4fc75d mov    DWORD PTR [ecx+esi*1+0x3a80],ebx
++    if(ld32(c,u32(esi+0x170u))>=ld32(c,u32(esi+0x16cu))){st32(c,u32(ecx+esi*1u+0x3a80u),ebx);}  // 4fc75d mov    DWORD PTR [ecx+esi*1+0x3a80],ebx
+     {(void)sub<32>(f,ld32(c,u32(esi+0x154u)),ebx);}  // 4fc764 cmp    DWORD PTR [esi+0x154],ebx
+     {edi=ld32(c,esp);esp+=4;}  // 4fc76a pop    edi
+     {if(f.zf)goto L_4fc785;}  // 4fc76b je     0x4fc785
+@@ -90017,6 +90017,26 @@ L_4fccad:
+ void F_4fcd40(Cpu& c){
+     u32 eax=c.eax,ecx=c.ecx,edx=c.edx,ebx=c.ebx,esp=c.esp,ebp=c.ebp,esi=c.esi,edi=c.edi;Fl f{};
+     (void)f;const u32 esp0=esp,ret0=ld32(c,esp);(void)ret0;
++    // PR 23: a rapid state transition can bypass state 1's sprite cleanup.
++    // Send the same thiscall messages without disturbing the translated registers.
++    auto finish_intro=[&](bool reset){
++        if(reset&&ld32(c,esi+0x5a10u)==~0u&&ld32(c,esi+0x5ab0u)==~0u)return;
++        auto send=[&](u32 target,u32 slot){
++            c.ecx=esi+slot;c.esp=esp;
++            if(target==0x465310u){
++                c.esp-=16;
++                st32(c,c.esp,0x3f800000u);st32(c,c.esp+4,0x3f800000u);
++                st32(c,c.esp+8,0);st32(c,c.esp+12,0);
++            }
++            c.esp-=4;st32(c,c.esp,0x4fce74u);
++            c.external(c,target);
++        };
++        send(0x465250u,0x5a08u);send(0x465250u,0x5aa8u);
++        if(reset){
++            send(0x465970u,0x5b48u);send(0x465970u,0x5be8u);
++            send(0x465310u,0x5b48u);send(0x465310u,0x5be8u);
++        }
++    };
+     goto L_4fcd40;                // the body is in address order; execution starts at the entry
+ L_4fcd40:
+     {{const u32 v=ebx;esp-=4;st32(c,esp,v);}}  // 4fcd40 push   ebx
+@@ -90137,6 +90157,7 @@ L_4fcef5:
+     {(void)sub<32>(f,eax,0x3u);}  // 4fcef5 cmp    eax,0x3
+     {if(!f.zf)goto L_4fcf58;}  // 4fcef8 jne    0x4fcf58
+ L_4fcefa:
++    finish_intro(true);
+     {c.xmm[0][0]=ld32(c,u32(0x5e0c88u));c.xmm[0][1]=c.xmm[0][2]=c.xmm[0][3]=0;}  // 4fcefa movss  xmm0,DWORD PTR ds:0x5e0c88
+     {c.xmm[0][0]=sse_sub(c.xmm[0][0],ld32(c,u32(0x850b90u)));}  // 4fcf02 subss  xmm0,DWORD PTR ds:0x850b90
+     {esp-=4;st32(c,esp,0x0u);}  // 4fcf0a push   0x0
+@@ -90163,6 +90184,7 @@ L_4fcf58:
+     {(void)sub<32>(f,eax,0x4u);}  // 4fcf58 cmp    eax,0x4
+     {if(!f.zf)goto L_4fd032;}  // 4fcf5b jne    0x4fd032
+ L_4fcf61:
++    finish_intro(true);
+     {eax=ld32(c,u32(esi+0x188u));}  // 4fcf61 mov    eax,DWORD PTR [esi+0x188]
+     {{const u32 r=logic<32>(f,edi|0xffffffffu);edi=r;}}  // 4fcf67 or     edi,0xffffffff
+     {(void)logic<32>(f,eax&eax);}  // 4fcf6a test   eax,eax
+@@ -90246,6 +90268,7 @@ L_4fd032:
+     {(void)sub<32>(f,eax,0x5u);}  // 4fd032 cmp    eax,0x5
+     {if(!f.zf)goto L_4fd057;}  // 4fd035 jne    0x4fd057
+ L_4fd037:
++    finish_intro(false);
+     {ecx=u32(esi+0x5b48u);}  // 4fd037 lea    ecx,[esi+0x5b48]
+     {esp-=4;st32(c,esp,0x4fd042u);c.eax=eax;c.ecx=ecx;c.edx=edx;c.ebx=ebx;c.esp=esp;c.ebp=ebp;c.esi=esi;c.edi=edi;c.external(c,0x465250u);eax=c.eax;ecx=c.ecx;edx=c.edx;ebx=c.ebx;esp=c.esp;ebp=c.ebp;esi=c.esi;edi=c.edi;}  // 4fd03d call   0x465250
+     {ecx=u32(esi+0x5be8u);}  // 4fd042 lea    ecx,[esi+0x5be8]
+@@ -121349,6 +121372,7 @@ L_521a72:
+     {{const u32 v=ebp;esp-=4;st32(c,esp,v);}}  // 521a7b push   ebp
+     {esp=u32(esp);}  // 521a7c lea    esp,[esp+0x0]
+ L_521a80:
++    if(edx>=0xfau)goto L_521ad7;   // 250 slots, including entries from previous calls
+     {ebp=ld32(c,u32(ecx+0x4u));}  // 521a80 mov    ebp,DWORD PTR [ecx+0x4]
+     {eax=edx;}  // 521a83 mov    eax,edx
+     {{const u32 r=imul2<32>(f,eax,0x2cu);eax=r;}}  // 521a85 imul   eax,eax,0x2c
+diff --git a/src/platform/native_runtime.cpp b/src/platform/native_runtime.cpp
+index 8e0e205..48b656e 100644
+--- a/src/platform/native_runtime.cpp
++++ b/src/platform/native_runtime.cpp
+@@ -1527,11 +1527,12 @@ void native_commit_prepare(void* user,std::uint32_t pc_entry,driving::Bytes obje
+         ps.route_state_780258=*v;}
+     start.course_preset=ps.primary_mode_78024c;c.game_mode.game_variant=ps.route_state_780258;
+     start.selection_active_836374=ps.selection_active_836374!=0u;
++    c.mission.manager.selection_836374=start.selection_active_836374?1u:0u;
+     start.frontend_prepare=ps;++start.frontend_prepare_calls;
+ }
+ void native_commit_global(void* user,std::uint32_t pc_entry,std::uint32_t a0,std::uint32_t,std::uint32_t){
+     auto& st=*static_cast<NativeEventFunction36State*>(user);
+-    if(pc_entry==0x4957e0u&&st.runtime){st.runtime->start_mode.selection_active_836374=false;return;}  // 836374 = 0
++    if(pc_entry==0x4957e0u&&st.runtime){st.runtime->start_mode.selection_active_836374=false;st.runtime->mission.manager.selection_836374=0;return;}  // 836374 = 0
+     // 43F870(0) (mode 2, OUTRUN2SP): [780260] = 0, the PC game rather than SUMO_FE.
+     if(pc_entry==0x43f870u&&st.runtime){st.runtime->start_mode.frontend_prepare.game_flag_780260=std::uint8_t(a0);return;}
+     // 44DA00 (mode 3) commit is not bound here.
+@@ -2263,6 +2264,7 @@ void native_frontend_menu_update(NativeRuntimeContext& context){
+                 start.scene_owner_race_sub_key=sub_key;
+                 start.scene_owner_race_key_known=true;
+                 start.selection_active_836374=true;
++                context.mission.manager.selection_836374=1;
+             }
+         }
+         state.frontend_menu_committed=true;
+diff --git a/src/platform/race_hud_runtime.cpp b/src/platform/race_hud_runtime.cpp
+index e184ba7..89d16bf 100644
+--- a/src/platform/race_hud_runtime.cpp
++++ b/src/platform/race_hud_runtime.cpp
+@@ -524,6 +524,8 @@ bool native_race_hud_display(NativeRuntimeContext& c,PcSceneRenderer& r,std::uin
+                 tr.object_draws.clear();
+             }
+             HeartUser hu{&c,&o,&st,&s,&r};s.heart_user=&hu;s.heart=heart_run;
++            // 688B3C: 495B90 clears it through 4B8DE0(0); the mission manager keeps its own copy, 4B9D80 (position) reads this one.
++            std::memcpy(o.navi.g688b00.data()+0x3c,&c.mission.manager.v688b3c,4);
+             const bool ok=navi_pub_display_4beb00(s);
+             if(!ok){note(o,s.missing?s.missing:0x4beb00u);if(s.fault)++o.unmapped[s.fault];st.depth=depth;st.current_offset=offset;}
+             // The draws issued before a missing callee are executed; the rest of the display is what it stops.
+@@ -587,6 +589,7 @@ void native_race_hud_voice_pump_45bcd0(NativeRuntimeContext& c){
+ bool native_race_hud_mission_control(NativeRuntimeContext& c,MissionManagerServices& ms){
+     auto& o=native_race_hud(c);begin(c,o);
+     auto& m=c.mission;auto& st=c.event_function36;
++    m.manager.selection_836374=c.start_mode.selection_active_836374?1u:0u;
+     FrontendUiResources ui{st.frontend_sprites};
+     ui.motion_step=st.frontend_ui_motion_step;ui.pause_domain=st.title_pause_flag_95b214;
+     ui.effect_user=st.frontend_effect_user;ui.effect_4249f0=st.frontend_effect;
+diff --git a/src/platform/race_traffic.cpp b/src/platform/race_traffic.cpp
+index ecf9b0a..406a471 100644
+--- a/src/platform/race_traffic.cpp
++++ b/src/platform/race_traffic.cpp
+@@ -468,7 +468,7 @@ struct T {
+             const std::uint32_t va=u32(a+0x14),vb=u32(b+0x14);
+             if(va>vb)return -1;
+             return va!=vb?1:0;}
+-        default:throw std::logic_error("race traffic: qsort comparator not ported");
++        default:return std::int32_t(call(fn,{a,b}));   // upstream: dispatch remaining CRT comparators
+         }
+     }
+     void qsort_580cb0(std::uint32_t base,std::uint32_t num,std::uint32_t width,std::uint32_t fn){
+@@ -1413,13 +1413,17 @@ struct T {
+         std::uint32_t list=racers();
+         std::uint32_t e=u32(0x80fb1cu)+(c36+1u)*0x14u;
+         for(std::int32_t i=std::int32_t(c36)+1;i<=i32(0x80fb04u);++i,e+=0x14u){
+-            const std::uint32_t r=list+u32(e+0x10)*0xa0u;
++            const std::int32_t idx=i32(e+0x10);
++            if(idx<0||std::uint32_t(idx)>=u32(0x80fb04u))continue;
++            const std::uint32_t r=list+std::uint32_t(idx)*0xa0u;
+             if(i32(r+0x4c)>=0){follow_477090(r);list=racers();continue;}
+             if(!u32(r+0x54))continue;
+             if(i32(r+0x48)<-0x14&&u8(0x80fb09u)){
+                 const float combined=smul(speed,scale);scale=combined;
+                 for(;i<=i32(0x80fb04u);++i,e+=0x14u){
+-                    const std::uint32_t rr=list+u32(e+0x10)*0xa0u;
++                    const std::int32_t idx2=i32(e+0x10);
++                    if(idx2<0||std::uint32_t(idx2)>=u32(0x80fb04u))continue;
++                    const std::uint32_t rr=list+std::uint32_t(idx2)*0xa0u;
+                     if(!u8(0x80fb08u)){if(b3){wobble_476ca0(rr);wobble_476f40(rr);}if(b4)wobble_476df0(rr);}
+                     bulk_step(rr,combined);
+                 }
+@@ -1434,13 +1438,17 @@ struct T {
+         std::int32_t k=std::int32_t(c36)-1;
+         e=u32(0x80fb1cu)+std::uint32_t(k)*0x14u;
+         for(;k>=0;--k,e-=0x14u){
+-            const std::uint32_t r=list+u32(e+0x10)*0xa0u;
++            const std::int32_t idx=i32(e+0x10);
++            if(idx<0||std::uint32_t(idx)>=u32(0x80fb04u))continue;
++            const std::uint32_t r=list+std::uint32_t(idx)*0xa0u;
+             if(i32(r+0x4c)>=0){follow_477090(r);list=racers();continue;}
+             if(!u32(r+0x54))continue;
+             if(i32(r+0x48)>0x50&&u8(0x80fb09u)){
+                 const float combined=smul(speed,scale);
+                 for(;k>=0;--k,e-=0x14u){
+-                    const std::uint32_t rr=list+u32(e+0x10)*0xa0u;
++                    const std::int32_t idx2=i32(e+0x10);
++                    if(idx2<0||std::uint32_t(idx2)>=u32(0x80fb04u))continue;
++                    const std::uint32_t rr=list+std::uint32_t(idx2)*0xa0u;
+                     if(!u8(0x80fb08u)){if(b3){wobble_476ca0(rr);wobble_476f40(rr);}if(b4)wobble_476df0(rr);}
+                     bulk_step(rr,combined);
+                 }
+@@ -4982,7 +4990,7 @@ struct T {
+             pf(ps,v);
+             if(u32(0x8037b8u))pf(ps,smul(f32(u32(0x64df64u)+0x14),v));
+             else if(gt(K(0x5b4408u),f32(pl+0x1c4))&&call(0x44fdf0u,{})>=0x5e1u)pf(ps,smul(f32(u32(0x64df64u)+0x10),f32(ps)));
+-            pf(ps,smul(racer_rate(racers()+std::uint32_t(std::int32_t(i8(w+0xc38))*0xa0)),f32(ps)));
++            {const std::int32_t ridx=i8(w+0xc38);if(ridx>=0&&ridx<i32(0x80fb04u))pf(ps,smul(racer_rate(racers()+std::uint32_t(ridx)*0xa0u),f32(ps)));}
+             {
+                 const X87 t=fild_u32(call(0x44fdf0u,{}));
+                 const float ang=driving::x87_float(((t+x(w+0xb84))/x(w+0xb80))*X87(K(0x5a29dcu)));
+@@ -5653,7 +5661,8 @@ struct T {
+             {   const std::uint32_t cfg=u32(0x80fb0cu);
+                 if(cfg&&(u8(cfg+0x30)&0x18u)){
+                     const std::uint32_t r=call(0x495880u,{});
+-                    if(r&&i32(std::uint32_t(std::int32_t(i8(w+0xc38))*0xa0)+u32(0x80fb00u)+0x98u)>std::int32_t(r))
++                    const std::int32_t ridx=i8(w+0xc38);
++                    if(r&&ridx>=0&&ridx<i32(0x80fb04u)&&i32(std::uint32_t(ridx)*0xa0u+u32(0x80fb00u)+0x98u)>std::int32_t(r))
+                         p32(w+0xc,u32(w+0xc)&0xf7ffffffu);
+                 }
+             }
+diff --git a/src/platform/race_traffic_runtime.cpp b/src/platform/race_traffic_runtime.cpp
+index 59ae2ee..d8a0a7b 100644
+--- a/src/platform/race_traffic_runtime.cpp
++++ b/src/platform/race_traffic_runtime.cpp
+@@ -781,6 +781,19 @@ struct Run {
+         case 0x4bb9e0u:{   // 4BB9E0(row, value): a request row, replayed by the NAVI display in order
+             if(!heart||!heart->display||!heart->draws)missing(pc,"request row outside a display");
+             routed(pc);RaceHudDraw d;d.pc=pc;d.args[0]=a[0];d.args[1]=a[1];heart->draws->push_back(d);return 0u;}
++        case 0x42ca60u:case 0x42cc00u:case 0x42cc60u:case 0x42ccb0u:case 0x42cce0u:{
++            // Negative C2C section total (4FDF90), replayed by NAVI.
++            if(!heart||!heart->display||!heart->draws)missing(pc,"Heart Attack text outside display");
++            routed(pc);RaceHudDraw d{};d.pc=pc;d.args[0]=a[0];
++            if(pc==0x42cce0u){
++                if(a[0]==0x5c18c4u)d.args[1]='-';
++                else{
++                    char text[24]{};
++                    for(unsigned i=0;i<23;++i)if(!(text[i]=char(m().u8(a[0]+i))))break;
++                    std::memcpy(&d.args[1],text,sizeof text);
++                }
++            }else if(pc==0x42cc00u||pc==0x42cc60u)d.args[1]=a[1];
++            heart->draws->push_back(d);return 0u;}
+         case 0x4295d0u:case 0x4bc990u:{   // 3D sprite / NAVI digits: replayed by the NAVI display in order
+             if(!heart||!heart->display||!heart->draws)missing(pc,"Heart Attack 2D submission outside its display");
+             routed(pc);RaceHudDraw d;d.pc=pc;
+@@ -928,6 +941,7 @@ struct Run {
+             m().putf(a[0],n.x);m().putf(a[0]+4u,n.y);m().putf(a[0]+8u,n.z);return a[0];}
+         case 0x43f370u:{   // 43F370(p): the course length word under the point (43EB60 mode 0x100), 0 off the course (as race_ghosts_runtime)
+             routed(pc);
++            if(a[0]<=0x40u)return 0u;   // absent special car + position offset
+             auto& world=c.start_mode.scene_owner_course_world;
+             if(!world.query_ready())missing(pc,"course world not ready");
+             const auto tables=world.tables();
+@@ -1223,8 +1237,8 @@ void native_race_requests_map(NativeRuntimeContext& c,PcRaceMemory& m){
+     if(!t.requests_heap)t.requests_heap=std::make_unique<GuestHeap>(NativeRaceTraffic::RequestsHeapBase,NativeRaceTraffic::RequestsHeapSize);
+     t.requests_heap->map(m);
+     if(t.requests_cells.empty()){
+-        static constexpr std::pair<std::uint32_t,std::uint32_t> Cells[]{{0x84d900u,0x80u},{0x850b80u,0x20u},{0x854d00u,0x40u},
+-            {0x856940u,0x10u},{0x8572a0u,0x28u},{0x85b324u,0x2b68u}};   // 85B324..85B334: 521350's statics; 85B338 / 85B33C: 5217E0's (85B340 guard bits);
++        static constexpr std::pair<std::uint32_t,std::uint32_t> Cells[]{{0x84d900u,0x80u},{0x850b80u,0x20u},{0x854d00u,0x1c40u},
++            {0x856940u,0x960u},{0x8572a0u,0x28u},{0x85b320u,0x2b6cu}};   // 85B324..85B334: 521350's statics; 85B338 / 85B33C: 5217E0's (85B340 guard bits);
+             // 85B350: the request objects' list (521A20 / 5219B0 / 521AE0): count, then 250 (0xFA) entries of 2C at 85B354..85DE4C
+         std::vector<std::uint8_t> data(0x100u);
+         std::memcpy(data.data(),exe_image_bytes(0x64f000u,0x100u),0x100u);
+diff --git a/src/runtime/frame_profile.hpp b/src/runtime/frame_profile.hpp
+index f53a8b7..590e62a 100644
+--- a/src/runtime/frame_profile.hpp
++++ b/src/runtime/frame_profile.hpp
+@@ -94,6 +94,9 @@ constexpr std::uint64_t ProfileEvent=1,ProfileDisplay=2,ProfileRenderer=3;
+ // Renderer bucket ids.
+ constexpr std::uint32_t ProfAcquire=1,ProfPcFence=2,ProfPcRecord=3,ProfPresent=4,ProfAudio=5,ProfDrawTotal=6,ProfSceneRender=7,ProfPcGpu=8,ProfDeviceDraw=9;
+ inline std::uint64_t profile_key(std::uint64_t kind,std::uint32_t event,std::uint32_t pc){return (kind<<56)|(std::uint64_t(event)<<32)|pc;}
++#if defined(OR2_QUIET_IOS)
++struct ProfileScope {explicit ProfileScope(std::uint64_t){}};
++#else
+ struct ProfileScope {
+     std::uint64_t key,t0;
+ #if defined(__arm__)&&!defined(__aarch64__)
+@@ -105,6 +108,7 @@ struct ProfileScope {
+     ~ProfileScope(){frame_profile().add(key,OR2_PROFILE_TICK()-t0);}
+ #endif
+ };
++#endif
+ // Text summary (ms per race frame, sorted by total time).
+ inline void frame_profile_report(std::FILE* f,const FrameProfile& p=frame_profile(),unsigned top=60){
+     const double tick_ms=1000.0/double(OR2_PROFILE_FREQ());
