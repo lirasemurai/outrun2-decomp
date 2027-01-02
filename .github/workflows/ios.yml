@@ -39,8 +39,9 @@ jobs:
           cd Payload/OutRun.app
           plutil -lint Info.plist
           test "$(plutil -extract CFBundleIdentifier raw Info.plist)" = org.lirasemurai.outrun.c2c
-          lipo -verify_arch arm64 OutRun
-          codesign --remove-signature .
+          lipo OutRun -verify_arch arm64
+          codesign --remove-signature OutRun
+          rm -rf _CodeSignature
           cd ../..
           zip -qry OutRun-C2C.ipa Payload
           unzip -tq OutRun-C2C.ipa
